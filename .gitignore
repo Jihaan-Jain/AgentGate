@@ -1,0 +1,21 @@
+# Python
+__pycache__/
+*.py[cod]
+venv/
+.venv/
+
+# Env and secrets
+.env
+
+# Data
+*.db
+
+# Test and coverage
+.pytest_cache/
+.coverage
+
+# Node
+node_modules/
+
+# Claude Code local settings
+.claude/settings.local.json
