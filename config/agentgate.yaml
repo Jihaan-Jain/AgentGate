@@ -1,0 +1,30 @@
+# AgentGate config. Default: nothing leaves the machine (mock + local Ollama only).
+version: 1
+
+gateway_keys:
+  # Demo key "ag-demo-key-change-me". Replace in any real deployment:
+  #   python -c "import hashlib;print(hashlib.sha256(b'<your key>').hexdigest())"
+  - id: demo-agent
+    key_sha256: "a0bd1309f44c85258544b3e062793abe015e65ef2424beaad2114ca9ceb137e0"
+
+providers:
+  mock:
+    type: mock
+  local:
+    type: openai_compat
+    base_url: "http://localhost:11434/v1"   # Ollama
+    connect_timeout: 5
+    read_timeout: 120
+  openai:
+    type: openai_compat
+    base_url: "https://api.openai.com/v1"
+    api_key_env: OPENAI_API_KEY
+    enabled: false                          # opt-in egress
+
+models:
+  mock:   { provider: mock,  model: "mock-1" }
+  cheap:  { provider: local, model: "llama3.2:3b" }
+  strong: { provider: openai, model: "gpt-4o", usd_per_1k_in: 0.0025, usd_per_1k_out: 0.01 }
+
+trace:
+  db_path: "data/agentgate.db"

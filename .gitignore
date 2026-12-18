@@ -9,6 +9,12 @@ venv/
 
 # Data
 *.db
+*.db-wal
+*.db-shm
+
+# Tool caches
+.mypy_cache/
+.ruff_cache/
 
 # Test and coverage
 .pytest_cache/

@@ -1,1 +1,87 @@
 """Shared fixtures."""
+
+import json
+from collections.abc import AsyncIterator, Iterator
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import httpx
+import pytest
+import respx
+from fastapi import FastAPI
+
+from agentgate.app import create_app
+from agentgate.auth import hash_key
+from agentgate.config import Config
+from agentgate.state import GatewayState
+
+GATEWAY_KEY = "ag-test-key-0123456789"
+UPSTREAM = "http://upstream.test/v1"
+
+
+def make_config(tmp_path: Path) -> Config:
+    return Config.model_validate({
+        "gateway_keys": [{"id": "test-agent", "key_sha256": hash_key(GATEWAY_KEY)}],
+        "providers": {
+            "mock": {"type": "mock"},
+            "up": {"type": "openai_compat", "base_url": UPSTREAM,
+                   "connect_timeout": 1, "read_timeout": 1},
+            "off": {"type": "openai_compat", "base_url": UPSTREAM, "enabled": False},
+        },
+        "models": {
+            "mock": {"provider": "mock", "model": "mock-1"},
+            "strong": {"provider": "up", "model": "gpt-x",
+                       "usd_per_1k_in": 1.0, "usd_per_1k_out": 2.0},
+            "disabled": {"provider": "off", "model": "gpt-y"},
+        },
+        "trace": {"db_path": str(tmp_path / "trace.db")},
+    })
+
+
+@dataclass
+class Gateway:
+    client: httpx.AsyncClient
+    app: FastAPI
+
+    @property
+    def state(self) -> GatewayState:
+        state: GatewayState = self.app.state.gateway
+        return state
+
+    async def steps(self) -> list[dict[str, Any]]:
+        await self.state.recorder.flush()
+        return self.state.store.fetch_steps()
+
+
+@pytest.fixture
+async def gateway(tmp_path: Path) -> AsyncIterator[Gateway]:
+    app = create_app(make_config(tmp_path))
+    async with app.router.lifespan_context(app):
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(
+            transport=transport, base_url="http://gw",
+            headers={"Authorization": f"Bearer {GATEWAY_KEY}"},
+        ) as client:
+            yield Gateway(client, app)
+
+
+@pytest.fixture
+def upstream() -> Iterator[respx.MockRouter]:
+    with respx.mock(base_url=UPSTREAM, assert_all_called=False) as router:
+        yield router
+
+
+def sse(*events: Any, done: bool = True) -> bytes:
+    body = b"".join(b"data: " + json.dumps(e).encode() + b"\n\n" for e in events)
+    return body + (b"data: [DONE]\n\n" if done else b"")
+
+
+def chunk(content: str | None = None, finish: str | None = None, **extra: Any) -> dict[str, Any]:
+    delta = {} if content is None else {"content": content}
+    return {"id": "c1", "model": "gpt-x-0613",
+            "choices": [{"index": 0, "delta": delta, "finish_reason": finish}], **extra}
+
+
+def chat(stream: bool = False, model: str = "strong", text: str = "hello") -> dict[str, Any]:
+    return {"model": model, "stream": stream, "messages": [{"role": "user", "content": text}]}

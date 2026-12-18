@@ -32,7 +32,8 @@ packages = ["src/agentgate"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 asyncio_mode = "auto"
-addopts = "-q"
+asyncio_default_fixture_loop_scope = "function"
+addopts = "-q --cov --cov-report=term-missing:skip-covered"
 
 [tool.coverage.run]
 source = ["agentgate"]
@@ -56,4 +57,4 @@ target-version = "py312"
 select = ["E", "F", "I", "B", "UP", "S", "ASYNC"]
 
 [tool.ruff.lint.per-file-ignores]
-"tests/**" = ["S101"]
+"tests/**" = ["S101", "S105"]
