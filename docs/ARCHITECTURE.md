@@ -86,6 +86,10 @@ Secret values and raw pre-redaction text are never stored. Indexes are on
 
 ## 4. Config: policy format (YAML)
 
+> Superseded in Phase 2: policy rules (ADR-0010), per-key budgets (ADR-0008), egress
+> allowlist (ADR-0011). The live reference is `config/agentgate.yaml`. The sketch below is
+> kept for history.
+
 ```yaml
 version: 1
 gateway_keys:

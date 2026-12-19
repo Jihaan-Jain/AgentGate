@@ -2,6 +2,7 @@ import httpx
 import pytest
 import respx
 
+from agentgate.netguard import EgressGuard
 from agentgate.providers.base import ProviderError, ProviderTimeout, UpstreamHTTPError
 from agentgate.providers.openai_compat import OpenAICompatProvider
 from tests.conftest import UPSTREAM, chunk, sse
@@ -11,7 +12,7 @@ PAYLOAD = {"model": "gpt-x", "messages": [{"role": "user", "content": "hi"}]}
 
 @pytest.fixture
 async def provider() -> OpenAICompatProvider:
-    return OpenAICompatProvider(UPSTREAM, "sk-secret", connect_timeout=1, read_timeout=1)
+    return OpenAICompatProvider(UPSTREAM, "sk-secret", 1, 1, EgressGuard([]))
 
 
 async def test_complete_sends_payload_and_key(provider, upstream: respx.MockRouter) -> None:
@@ -24,7 +25,7 @@ async def test_complete_sends_payload_and_key(provider, upstream: respx.MockRout
 
 async def test_no_auth_header_without_key(upstream: respx.MockRouter) -> None:
     route = upstream.post("/chat/completions").respond(200, json={})
-    await OpenAICompatProvider(UPSTREAM + "/", None, 1, 1).complete(PAYLOAD)
+    await OpenAICompatProvider(UPSTREAM + "/", None, 1, 1, EgressGuard([])).complete(PAYLOAD)
     assert "authorization" not in route.calls.last.request.headers
 
 

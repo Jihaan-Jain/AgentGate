@@ -8,9 +8,9 @@ from agentgate.trace.recorder import Recorder
 from agentgate.trace.store import TraceStore
 
 
-def make_step(step_id: str, run_id: str = "r1") -> Step:
+def make_step(step_id: str, run_id: str = "r1", seq: int = 0) -> Step:
     now = datetime.now(UTC)
-    return Step(id=step_id, session_id="s1", run_id=run_id, gateway_key_id="k",
+    return Step(id=step_id, session_id="s1", run_id=run_id, seq=seq, gateway_key_id="k",
                 provider="mock", model_requested="mock", started_at=now, ended_at=now,
                 request_json="{}", stream=False, status="ok")
 
@@ -20,7 +20,7 @@ async def test_writes_steps_with_sequence(tmp_path: Path) -> None:
     recorder = Recorder(store)
     await recorder.start()
     for i in range(3):
-        recorder.record(make_step(f"s{i}"))
+        recorder.record(make_step(f"s{i}", seq=i))
     recorder.record(make_step("other", run_id="r2"))
     await recorder.stop()
     rows = store.fetch_steps("r1")
@@ -44,7 +44,7 @@ async def test_write_failure_is_counted_and_writer_survives(tmp_path: Path) -> N
     recorder.record(make_step("dup"))  # same batch -> PK violation, batch rolled back
     await recorder.flush()
     assert recorder.failed == 2
-    recorder.record(make_step("after"))
+    recorder.record(make_step("after", seq=1))
     await recorder.stop()
     assert [r["id"] for r in store.fetch_steps()] == ["after"]
 

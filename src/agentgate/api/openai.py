@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import logging
 import re
 import time
 import uuid
@@ -16,8 +17,10 @@ from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, ConfigDict, ValidationError
 
 from agentgate.auth import authenticate
+from agentgate.budgets import BudgetLedger, Denied, Reservation
 from agentgate.config import ModelConfig
 from agentgate.logs import log_event
+from agentgate.policy import evaluate
 from agentgate.pricing import cost_usd
 from agentgate.providers.base import (
     ByteStream,
@@ -28,7 +31,7 @@ from agentgate.providers.base import (
 )
 from agentgate.state import GatewayState
 from agentgate.streaming import SSEAccumulator, sse_error_event
-from agentgate.tokens import count_tokens
+from agentgate.tokens import count_tokens, estimate_tokens, message_chars
 from agentgate.trace.models import Step, StepStatus
 from agentgate.trace.recorder import Recorder
 
@@ -66,6 +69,7 @@ class _Call:
     messages: list[Any]
     recorder: Recorder
     started: float
+    reservation: Reservation | None = None
 
     def elapsed_ms(self) -> int:
         return int((time.perf_counter() - self.started) * 1000)
@@ -73,7 +77,13 @@ class _Call:
     def fail(self, status: StepStatus, error: str) -> None:
         self.step.status, self.step.error = status, error
 
-    def finish(self, response: dict[str, Any] | None) -> None:
+    def reject(self, status: StepStatus, http_status: int, error: str) -> None:
+        """Record a step that never reached the provider (no tokens, no cost)."""
+        self.fail(status, error)
+        self.step.http_status = http_status
+        self.finish(None, billed=False)
+
+    def finish(self, response: dict[str, Any] | None, billed: bool = True) -> None:
         step = self.step
         step.ended_at = datetime.now(UTC)
         step.latency_ms = self.elapsed_ms()
@@ -81,17 +91,34 @@ class _Call:
             step.response_json = json.dumps(response)
             model_used = response.get("model")
             step.model_used = model_used if isinstance(model_used, str) else None
-        prompt, completion, source = count_tokens(self.messages, response)
-        step.prompt_tokens, step.completion_tokens, step.token_source = prompt, completion, source
-        step.cost_usd = cost_usd(self.model, prompt, completion)
+        if billed:
+            prompt, completion, source = count_tokens(self.messages, response)
+            step.prompt_tokens, step.completion_tokens, step.token_source = (
+                prompt, completion, source)
+            step.cost_usd = cost_usd(self.model, prompt, completion)
+        if self.reservation is not None:
+            BudgetLedger.settle(self.reservation, step.prompt_tokens + step.completion_tokens,
+                                step.cost_usd)
         self.recorder.record(step)
+        for event in step.redactions:
+            log_event("redaction.applied", step_id=step.id, path=event.path,
+                      entity_type=event.entity_type, count=event.count, spans=event.spans)
         log_event(
             "step.finished", step_id=step.id, run_id=step.run_id, session_id=step.session_id,
             key_id=step.gateway_key_id, provider=step.provider, model=step.model_requested,
             status=step.status, http_status=step.http_status, stream=step.stream,
-            latency_ms=step.latency_ms, ttft_ms=step.ttft_ms, prompt_tokens=prompt,
-            completion_tokens=completion, token_source=source, cost_usd=step.cost_usd,
+            latency_ms=step.latency_ms, ttft_ms=step.ttft_ms, prompt_tokens=step.prompt_tokens,
+            completion_tokens=step.completion_tokens, token_source=step.token_source,
+            cost_usd=step.cost_usd,
         )
+
+
+def _max_tokens(body: dict[str, Any]) -> int | None:
+    for field in ("max_completion_tokens", "max_tokens"):
+        value = body.get(field)
+        if isinstance(value, int) and not isinstance(value, bool) and value > 0:
+            return value
+    return None
 
 
 def _id_from(request: Request, header: str) -> str:
@@ -125,16 +152,43 @@ async def chat_completions(request: Request) -> Response:
     if model is None or provider is None:
         return error_response(404, "model_not_found", f"Model '{chat.model}' is not available.")
 
-    payload = {**body, "model": model.model}
+    # Redact first: nothing below (provider, trace, logs) ever sees raw values.
+    try:
+        redacted, events = state.redactor.redact_payload(body) if state.redactor else (body, [])
+    except Exception as exc:  # fail closed: never forward or store unredacted content
+        log_event("redaction.failed", logging.ERROR, key_id=key_id, error_type=type(exc).__name__)
+        return error_response(500, "redaction_failed", "Request could not be redacted.",
+                              "server_error")
+    payload = {**redacted, "model": model.model}
     if chat.stream and "stream_options" not in body:
         payload["stream_options"] = {"include_usage": True}
+    messages: list[Any] = payload["messages"]
     step = Step(
-        id=uuid.uuid4().hex, session_id=session_id, run_id=run_id, gateway_key_id=key_id,
-        provider=model.provider, model_requested=chat.model, started_at=datetime.now(UTC),
-        request_json=json.dumps(payload), stream=chat.stream,
+        id=uuid.uuid4().hex, session_id=session_id, run_id=run_id,
+        seq=state.sequencer.next(run_id), gateway_key_id=key_id, provider=model.provider,
+        model_requested=chat.model, started_at=datetime.now(UTC),
+        request_json=json.dumps(payload), stream=chat.stream, redactions=events,
     )
-    call = _Call(step, model, chat.messages, state.recorder, time.perf_counter())
+    call = _Call(step, model, messages, state.recorder, time.perf_counter())
     headers = {SESSION_HEADER: session_id, RUN_HEADER: run_id, STEP_HEADER: step.id}
+
+    decision = evaluate(state.config.policy, key_id, state.config.key(key_id).team, chat.model)
+    if not decision.allowed:
+        call.reject("policy_denied", 403, decision.reason)
+        return error_response(403, "policy_denied", decision.reason, "permission_error", headers)
+
+    prompt_est = estimate_tokens(message_chars(messages))
+    completion_est = _max_tokens(body) or state.budgets.completion_estimate(key_id)
+    verdict = state.budgets.reserve(key_id, prompt_est + completion_est,
+                                    cost_usd(model, prompt_est, completion_est))
+    if isinstance(verdict, Denied):
+        call.reject(verdict.status, 429, verdict.message)
+        log_event("budget.denied", key_id=key_id, reason=verdict.code,
+                  retry_after=verdict.retry_after)
+        return error_response(429, verdict.code, verdict.message, "rate_limit_error",
+                              {**headers, "Retry-After": str(verdict.retry_after)})
+    call.reservation = verdict
+
     if chat.stream:
         return await _stream(provider, payload, call, headers)
     return await _complete(provider, payload, call, headers)

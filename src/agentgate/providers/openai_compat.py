@@ -4,6 +4,7 @@ from collections.abc import AsyncGenerator
 
 import httpx
 
+from agentgate.netguard import EgressBlocked, EgressGuard, guarded_transport
 from agentgate.providers.base import (
     JSON,
     ByteStream,
@@ -13,6 +14,13 @@ from agentgate.providers.base import (
 )
 
 _PATH = "chat/completions"
+
+
+def _check_status(resp: httpx.Response) -> None:
+    if resp.is_redirect:  # never follow: a redirect could point at a private address
+        raise ProviderError(f"upstream redirect refused (HTTP {resp.status_code})")
+    if resp.status_code >= 400:
+        raise UpstreamHTTPError(resp.status_code, _error_body(resp))
 
 
 def _error_body(resp: httpx.Response) -> JSON:
@@ -49,6 +57,7 @@ class OpenAICompatProvider:
         api_key: str | None,
         connect_timeout: float,
         read_timeout: float,
+        guard: EgressGuard,
     ) -> None:
         headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
         self._client = httpx.AsyncClient(
@@ -61,6 +70,7 @@ class OpenAICompatProvider:
                 pool=connect_timeout,
             ),
             follow_redirects=False,
+            transport=guarded_transport(guard),
         )
 
     async def complete(self, payload: JSON) -> JSON:
@@ -70,8 +80,9 @@ class OpenAICompatProvider:
             raise ProviderTimeout(type(exc).__name__) from exc
         except httpx.HTTPError as exc:
             raise ProviderError(type(exc).__name__) from exc
-        if resp.status_code >= 400:
-            raise UpstreamHTTPError(resp.status_code, _error_body(resp))
+        except EgressBlocked as exc:
+            raise ProviderError(f"egress blocked: {exc}") from exc
+        _check_status(resp)
         try:
             body = resp.json()
         except ValueError as exc:
@@ -88,12 +99,14 @@ class OpenAICompatProvider:
             raise ProviderTimeout(type(exc).__name__) from exc
         except httpx.HTTPError as exc:
             raise ProviderError(type(exc).__name__) from exc
-        if resp.status_code >= 400:
+        except EgressBlocked as exc:
+            raise ProviderError(f"egress blocked: {exc}") from exc
+        if resp.is_redirect or resp.status_code >= 400:
             try:
                 await resp.aread()
             finally:
                 await resp.aclose()
-            raise UpstreamHTTPError(resp.status_code, _error_body(resp))
+            _check_status(resp)
         return _HttpxStream(resp)
 
     async def aclose(self) -> None:

@@ -2,17 +2,23 @@
 version: 1
 
 gateway_keys:
-  # Demo key "ag-demo-key-change-me". Replace in any real deployment:
-  #   python -c "import hashlib;print(hashlib.sha256(b'<your key>').hexdigest())"
+  # Demo key "ag-demo-key-change-me". AgentGate logs a warning while it is configured.
+  # Replace it: python -c "import hashlib;print(hashlib.sha256(b'<your key>').hexdigest())"
   - id: demo-agent
     key_sha256: "a0bd1309f44c85258544b3e062793abe015e65ef2424beaad2114ca9ceb137e0"
+    team: demo
+    budget:
+      window_seconds: 86400      # sliding 24h window
+      max_tokens: 200000
+      max_cost_usd: 5.00
+      rpm: 60
 
 providers:
   mock:
     type: mock
   local:
     type: openai_compat
-    base_url: "http://localhost:11434/v1"   # Ollama
+    base_url: "http://localhost:11434/v1"   # Ollama; allowed by network.allow_private
     connect_timeout: 5
     read_timeout: 120
   openai:
@@ -25,6 +31,22 @@ models:
   mock:   { provider: mock,  model: "mock-1" }
   cheap:  { provider: local, model: "llama3.2:3b" }
   strong: { provider: openai, model: "gpt-4o", usd_per_1k_in: 0.0025, usd_per_1k_out: 0.01 }
+
+policy:
+  default: allow            # allow | deny
+  rules:                    # deny overrides allow; unset selectors match anything
+    - name: demo-team-no-paid-models
+      effect: deny
+      teams: [demo]
+      models: [strong]
+
+redaction:
+  enabled: true
+  detectors: null           # null = all detectors
+
+network:
+  # Private, loopback, link-local and metadata addresses are blocked unless listed here.
+  allow_private: ["127.0.0.1/32", "::1/128"]
 
 trace:
   db_path: "data/agentgate.db"

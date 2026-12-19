@@ -2,6 +2,7 @@
 
 import json
 from collections.abc import AsyncIterator, Iterator
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -20,7 +21,8 @@ GATEWAY_KEY = "ag-test-key-0123456789"
 UPSTREAM = "http://upstream.test/v1"
 
 
-def make_config(tmp_path: Path) -> Config:
+def make_config(tmp_path: Path, **overrides: Any) -> Config:
+    """Test config; top-level sections in `overrides` replace the defaults."""
     return Config.model_validate({
         "gateway_keys": [{"id": "test-agent", "key_sha256": hash_key(GATEWAY_KEY)}],
         "providers": {
@@ -36,7 +38,7 @@ def make_config(tmp_path: Path) -> Config:
             "disabled": {"provider": "off", "model": "gpt-y"},
         },
         "trace": {"db_path": str(tmp_path / "trace.db")},
-    })
+    } | overrides)
 
 
 @dataclass
@@ -54,9 +56,9 @@ class Gateway:
         return self.state.store.fetch_steps()
 
 
-@pytest.fixture
-async def gateway(tmp_path: Path) -> AsyncIterator[Gateway]:
-    app = create_app(make_config(tmp_path))
+@asynccontextmanager
+async def open_gateway(config: Config) -> AsyncIterator[Gateway]:
+    app = create_app(config)
     async with app.router.lifespan_context(app):
         transport = httpx.ASGITransport(app=app)
         async with httpx.AsyncClient(
@@ -64,6 +66,12 @@ async def gateway(tmp_path: Path) -> AsyncIterator[Gateway]:
             headers={"Authorization": f"Bearer {GATEWAY_KEY}"},
         ) as client:
             yield Gateway(client, app)
+
+
+@pytest.fixture
+async def gateway(tmp_path: Path) -> AsyncIterator[Gateway]:
+    async with open_gateway(make_config(tmp_path)) as gw:
+        yield gw
 
 
 @pytest.fixture
