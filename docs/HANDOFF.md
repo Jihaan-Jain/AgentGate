@@ -141,20 +141,21 @@ admin `ag-admin-demo-change-me`.
   the code is refused with `SchemaError`. Pre-release DBs from this session: just delete them.
 - Routing keyword rules match the last user message only; token counts are chars/4 estimates.
 - Port 8080 is reserved on the dev machine (Hyper-V range); the demo was verified on 18080.
-- The compose `ollama` profile was not started here (large image); its config is validated only.
+- Ollama profile verified with llama3.2:3b: streaming and non-streaming work, email redacted
+  before Ollama. The first call after start loads the model (about 2 min on CPU, beyond read_timeout).
+- Kubernetes verified on Docker Desktop (both chart modes; rolling restart, pod kill and
+  Postgres outage under traffic): see docs/SCALING.md. Image loaded into the node with ctr.
 - Docker Desktop may present a client IP other than 172.28.0.1; check `admin.client_denied` logs.
 - Budget estimates assume 512 output tokens when a request has no `max_tokens`.
 
 ## NEXT ACTIONS
-All planned phases (0-6) and extras E1-E3 are done. Remaining work needs the user or real infra:
-1. Commit and push (below). Watch the first CI run: the postgres, helm and scale-smoke jobs
-   are new and were verified locally, not on GitHub Actions.
-2. Helm install on a real cluster with a managed Postgres (`scaleOut.enabled=true`);
-   rerun load/k6.js there and record the numbers in docs/SCALING.md.
-3. Real-provider benchmark (`bench/bench.real.example.yaml`, needs OPENAI_API_KEY).
-4. Performance, if needed at scale: one DB round trip per request instead of two
-   (seq + admission in one function); Prometheus multiprocess mode for --workers.
-5. Start the compose `ollama` profile once to verify it.
+All planned phases (0-6) and extras E1-E3 are done; CI, Kubernetes and Ollama are verified.
+Remaining work needs the user or real infrastructure:
+1. Commit and push (below); confirm all 6 CI jobs are green on GitHub.
+2. Real-provider benchmark (`bench/bench.real.example.yaml`, needs OPENAI_API_KEY; costs money).
+3. Load test on real servers with a managed Postgres; record numbers in docs/SCALING.md.
+4. Performance, if needed: one DB round trip per request instead of two; Prometheus
+   multiprocess mode for --workers.
 
 ## Hard rules
 - Never run git write commands (add, commit, push, tag, init). The user commits.

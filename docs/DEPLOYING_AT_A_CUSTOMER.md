@@ -130,6 +130,7 @@ depends on the gateway.
 | 429 `budget_exceeded` or `rate_limit_exceeded` | Budget window or rpm reached | Wait `Retry-After`, or raise the budget. |
 | 502 `upstream_error`; step error says "resolves to ... add it to network.allow_private" | Provider resolves to a private or metadata IP (SSRF guard) | Add the exact IP as a `/32` to `network.allow_private`, if intended. |
 | 504 `timeout` | Provider slower than `read_timeout` | Raise `read_timeout`, or configure `routing.fallback`. |
+| 504 `timeout` on the first Ollama call only | The model is loading into memory (a 3B model took about 2 minutes on CPU) | Warm it once: `docker compose exec ollama ollama run llama3.2:3b "hi"`; or raise the `local` provider's `read_timeout`. Later calls take about 1 s. |
 | 500 `redaction_failed` | Redactor error (fails closed) | Report it with the step id; nothing was sent upstream. |
 | 400 `prompt_injection_detected` | `injection.mode: block` and a rule matched | The message names the rules; check the step in the UI, or use `flag` mode. |
 | 409 `replay_miss` | Agent sent a different request during strict replay | The error names the seq and hashes; diff the runs in the UI. |

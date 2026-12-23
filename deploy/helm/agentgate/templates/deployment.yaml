@@ -46,7 +46,7 @@ spec:
           image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           command: ["sh", "-c"]
-          {{- $seed := ternary "agentgate seed --config /config/agentgate.yaml && " "" .Values.seedDemo }}
+          {{- $seed := ternary "agentgate seed --config /config/agentgate.yaml && " "" (and .Values.seedDemo (not $scale)) }}  {{- /* replicas would race to seed */}}
           args:
             - {{ printf "%sexec agentgate serve --host 0.0.0.0 --port 8080 --config /config/agentgate.yaml" $seed | quote }}
           {{- with .Values.existingSecret }}

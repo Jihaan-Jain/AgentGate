@@ -68,6 +68,17 @@ docker run --rm -i --network agentgate_agentgate-scale -e BASE_URL=http://lb:808
 ```
 The `loadtest` key exists only in `config/scale.yaml`; remove it outside load tests.
 
+## Verified on Kubernetes
+Docker Desktop's Kubernetes (v1.34) with the chart in both modes, Postgres 16 in-cluster:
+| Check | Result |
+|---|---|
+| Single node: install, `/healthz`, `/readyz`, chat, UI, demo seed | all OK; uid 10001, read-only root filesystem |
+| Scale out: HPA brings the Deployment to its minimum of 3; PDB minAvailable 2 | OK (CPU scaling needs a metrics-server, which managed clusters have) |
+| 70 requests on a 60 rpm key through the Service, spread over 3 pods (21/26/23) | exactly 60 accepted, 10 limited |
+| `kubectl rollout restart` under continuous streaming traffic | 2,279 requests, 0 failed |
+| Postgres refuses the gateway mid-traffic, then comes back | 503 `state_unavailable`, then all pods NotReady (no traffic routed); all Ready again within 15 s of recovery, no restarts |
+| Pod force-killed (`--grace-period=0`) under traffic | 1,425 requests, 0 failed |
+
 ## Failure behaviour
 | Event | What happens |
 |---|---|

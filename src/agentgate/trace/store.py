@@ -8,6 +8,7 @@ recorder's writer task; reads come from request handlers and the admin API.
 
 import json
 import sqlite3
+import threading
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
@@ -263,6 +264,9 @@ class TraceStore(SqlTraceStore):
         self._path = Path(path)
         self._path.parent.mkdir(parents=True, exist_ok=True)
         self._conn = sqlite3.connect(self._path, check_same_thread=False)
+        # The writer connection is used from worker threads (trace writer, retention):
+        # one transaction at a time, and never after close.
+        self._lock = threading.Lock()
         self._conn.execute("PRAGMA journal_mode=WAL")
         self._conn.execute("PRAGMA busy_timeout=5000")
         self._conn.execute("PRAGMA foreign_keys=ON")
@@ -287,8 +291,9 @@ class TraceStore(SqlTraceStore):
             conn.close()
 
     def _transaction(self, work: Callable[[Tx], None]) -> None:
-        with self._conn:
+        with self._lock, self._conn:
             work(self._conn)
 
     def close(self) -> None:
-        self._conn.close()
+        with self._lock:
+            self._conn.close()

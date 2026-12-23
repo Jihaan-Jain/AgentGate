@@ -16,7 +16,7 @@ service:
 # Env vars from an existing Secret (e.g. OPENAI_API_KEY). Never put provider keys in values.
 existingSecret: ""
 
-# Seed demo traces into an empty trace DB on start. Turn off in production.
+# Seed demo traces into an empty trace DB on start (single node only). Turn off in production.
 seedDemo: true
 
 scaleOut:

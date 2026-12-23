@@ -59,6 +59,7 @@ async def replay_run(
     model: str | None = None,
 ) -> ReplayResult:
     """Re-send each recorded (already redacted) request in seq order, then compare."""
+    await state.recorder.flush()  # steps of a run that just finished may still be queued
     runs = await asyncio.to_thread(state.store.list_runs,
                                    RunFilter(run_id=source_run_id, key_id=key_id), 1)
     if not runs:

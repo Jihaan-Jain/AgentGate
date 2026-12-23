@@ -69,7 +69,9 @@ def create_app(config: Config | None = None) -> FastAPI:
                              backend.sequencer, backend.occurrences, response_scanner=scanner,
                              metrics=Metrics() if cfg.server.metrics else None)
         app.state.gateway, app.state.backend = state, backend
-        retention = (asyncio.create_task(_retention(backend.store, cfg.trace.retention_days),
+        stop_retention = asyncio.Event()
+        retention = (asyncio.create_task(_retention(backend.store, cfg.trace.retention_days,
+                                                    stop_retention),
                                          name="trace-retention")
                      if cfg.trace.retention_days else None)
         log_event("gateway.started", providers=sorted(providers), backend=cfg.trace.backend)
@@ -77,10 +79,9 @@ def create_app(config: Config | None = None) -> FastAPI:
             yield
         finally:
             state.draining = True
-            if retention is not None:
-                retention.cancel()
-                with contextlib.suppress(asyncio.CancelledError):
-                    await retention
+            if retention is not None:  # let a running purge finish: its thread can't be cancelled
+                stop_retention.set()
+                await retention
             await recorder.stop()  # every queued step reaches the store before it closes
             for provider in providers.values():
                 await provider.aclose()
@@ -125,9 +126,9 @@ def create_app(config: Config | None = None) -> FastAPI:
     return app
 
 
-async def _retention(store: SqlTraceStore, days: int) -> None:
+async def _retention(store: SqlTraceStore, days: int, stop: asyncio.Event) -> None:
     """Delete traces older than `days`, hourly. Safe on every replica: deletes are idempotent."""
-    while True:
+    while not stop.is_set():
         cutoff = datetime.now(UTC) - timedelta(days=days)
         try:
             removed = await asyncio.to_thread(store.purge_before, cutoff)
@@ -135,4 +136,5 @@ async def _retention(store: SqlTraceStore, days: int) -> None:
                 log_event("trace.retention", removed=removed, days=days)
         except Exception as exc:  # keep running; the next pass retries
             log_event("trace.retention_failed", logging.ERROR, error_type=type(exc).__name__)
-        await asyncio.sleep(_RETENTION_INTERVAL)
+        with contextlib.suppress(TimeoutError):
+            await asyncio.wait_for(stop.wait(), _RETENTION_INTERVAL)
