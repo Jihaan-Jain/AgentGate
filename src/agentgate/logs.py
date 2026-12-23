@@ -11,7 +11,7 @@ SAFE_FIELDS = frozenset({
     "step_id", "run_id", "session_id", "key_id", "provider", "model", "status",
     "http_status", "latency_ms", "ttft_ms", "prompt_tokens", "completion_tokens",
     "token_source", "cost_usd", "stream", "error_type", "count", "providers",
-    "entity_type", "path", "spans", "reason", "retry_after",
+    "entity_type", "path", "spans", "reason", "retry_after", "client", "rule",
 })
 
 

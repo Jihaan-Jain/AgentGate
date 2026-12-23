@@ -1,0 +1,44 @@
+# docker compose up            -> gateway on http://127.0.0.1:8080 (mock models, demo data)
+# Port taken or reserved (common on Windows)? Set AGENTGATE_PORT, e.g. in .env.
+# docker compose --profile ollama up   -> plus a local Ollama for the "cheap" model alias
+services:
+  gateway:
+    build: .
+    image: agentgate:local
+    ports:
+      - "127.0.0.1:${AGENTGATE_PORT:-8080}:8080"   # loopback only: see admin.allow_clients
+    env_file:
+      - path: .env
+        required: false
+    volumes:
+      - ./config/docker.yaml:/config/agentgate.yaml:ro
+      - agentgate-data:/data
+    networks:
+      agentgate:
+        ipv4_address: 172.28.0.2
+    restart: unless-stopped
+    read_only: true
+    tmpfs: [/tmp]
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+
+  ollama:
+    image: ollama/ollama:latest
+    profiles: [ollama]
+    volumes:
+      - ollama-models:/root/.ollama
+    networks:
+      agentgate:
+        ipv4_address: 172.28.0.10   # the only private address the gateway may call
+    restart: unless-stopped
+
+networks:
+  agentgate:
+    ipam:
+      config:
+        - subnet: 172.28.0.0/16
+          gateway: 172.28.0.1
+
+volumes:
+  agentgate-data:
+  ollama-models:

@@ -1,6 +1,8 @@
 """Shared fixtures."""
 
+import hashlib
 import json
+import os
 from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
@@ -8,9 +10,12 @@ from pathlib import Path
 from typing import Any
 
 import httpx
+import psycopg
 import pytest
 import respx
 from fastapi import FastAPI
+from psycopg import sql
+from psycopg.conninfo import make_conninfo
 
 from agentgate.app import create_app
 from agentgate.auth import hash_key
@@ -18,12 +23,39 @@ from agentgate.config import Config
 from agentgate.state import GatewayState
 
 GATEWAY_KEY = "ag-test-key-0123456789"
+ADMIN_KEY = "ag-admin-test-0123456789"
 UPSTREAM = "http://upstream.test/v1"
 
 
+PG_DSN = os.environ.get("AGENTGATE_TEST_PG_DSN", "")
+ON_POSTGRES = os.environ.get("AGENTGATE_TEST_BACKEND") == "postgres"
+if ON_POSTGRES and not PG_DSN:  # pragma: no cover
+    raise RuntimeError("AGENTGATE_TEST_BACKEND=postgres needs AGENTGATE_TEST_PG_DSN")
+requires_pg = pytest.mark.skipif(not PG_DSN, reason="set AGENTGATE_TEST_PG_DSN to run")
+
+
+def pg_schema_dsn(tmp_path: Path) -> str:
+    """A DSN whose tables live in a schema private to this test (same path, same schema)."""
+    schema = "t_" + hashlib.sha256(str(tmp_path).encode()).hexdigest()[:20]
+    with psycopg.connect(PG_DSN, autocommit=True) as conn:
+        conn.execute(sql.SQL("CREATE SCHEMA IF NOT EXISTS {}").format(sql.Identifier(schema)))
+    return make_conninfo(PG_DSN, options=f"-c search_path={schema}")
+
+
 def make_config(tmp_path: Path, **overrides: Any) -> Config:
-    """Test config; top-level sections in `overrides` replace the defaults."""
-    return Config.model_validate({
+    """Test config; top-level sections in `overrides` replace the defaults.
+
+    With AGENTGATE_TEST_BACKEND=postgres every gateway test runs on Postgres instead.
+    """
+    data = _config_data(tmp_path, overrides)
+    if ON_POSTGRES and data["trace"].get("backend", "sqlite") == "sqlite":
+        os.environ["AGENTGATE_DATABASE_URL"] = pg_schema_dsn(tmp_path)
+        data["trace"] = {**data["trace"], "backend": "postgres"}
+    return Config.model_validate(data)
+
+
+def _config_data(tmp_path: Path, overrides: dict[str, Any]) -> dict[str, Any]:
+    return ({
         "gateway_keys": [{"id": "test-agent", "key_sha256": hash_key(GATEWAY_KEY)}],
         "providers": {
             "mock": {"type": "mock"},
@@ -37,6 +69,7 @@ def make_config(tmp_path: Path, **overrides: Any) -> Config:
                        "usd_per_1k_in": 1.0, "usd_per_1k_out": 2.0},
             "disabled": {"provider": "off", "model": "gpt-y"},
         },
+        "admin": {"key_sha256": hash_key(ADMIN_KEY)},
         "trace": {"db_path": str(tmp_path / "trace.db")},
     } | overrides)
 

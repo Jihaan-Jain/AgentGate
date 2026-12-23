@@ -1,0 +1,38 @@
+# Real-provider benchmark. Copy to bench/bench.real.yaml, check the prices against your
+# provider's current price list, set OPENAI_API_KEY, then:
+#   python -m bench.run --config bench/bench.real.yaml --update-docs
+# This sends the 200 benchmark prompts (no personal data) to the provider below.
+version: 1
+
+gateway_keys:
+  - id: bench
+    key_sha256: "06668878c524973ff1e6c3b3c236efc1b5f4b96f4de8ecec3cc8f45611fa6565"
+
+providers:
+  openai:
+    type: openai_compat
+    base_url: "https://api.openai.com/v1"
+    api_key_env: OPENAI_API_KEY
+    read_timeout: 60
+
+models:
+  # USD per 1k tokens. Verify before trusting the cost columns.
+  cheap:  { provider: openai, model: "gpt-4o-mini", usd_per_1k_in: 0.00015, usd_per_1k_out: 0.0006 }
+  strong: { provider: openai, model: "gpt-4o", usd_per_1k_in: 0.0025, usd_per_1k_out: 0.01 }
+
+routing:
+  default: cheap
+  rules:
+    - name: arithmetic-or-reversal
+      when: { keywords: [calculate, reverse] }
+      route: strong
+    - name: long-prompt
+      when: { prompt_tokens_gt: 1500 }
+      route: strong
+  fallback: { to: strong }
+
+redaction:
+  enabled: true
+
+trace:
+  db_path: "data/bench-real.db"

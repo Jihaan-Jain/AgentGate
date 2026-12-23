@@ -1,0 +1,89 @@
+{{- $scale := .Values.scaleOut.enabled }}
+{{- if $scale }}
+{{- if not (regexMatch "backend:\\s*\"?postgres" .Values.config) }}
+{{- fail "scaleOut.enabled needs trace.backend: postgres in .Values.config (ADR-0018)" }}
+{{- end }}
+{{- if not .Values.existingSecret }}
+{{- fail "scaleOut.enabled needs existingSecret holding AGENTGATE_DATABASE_URL" }}
+{{- end }}
+{{- end }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "agentgate.fullname" . }}
+  labels: {{- include "agentgate.labels" . | nindent 4 }}
+spec:
+  {{- if not $scale }}
+  replicas: 1                  # SQLite: one writer (ADR-0002); scale out with Postgres
+  strategy:
+    type: Recreate             # never two writers on the trace DB, even during a rollout
+  {{- else }}
+  {{- if not .Values.scaleOut.autoscaling.enabled }}
+  replicas: {{ .Values.scaleOut.replicas }}
+  {{- end }}
+  strategy:
+    type: RollingUpdate
+    rollingUpdate: { maxUnavailable: 0, maxSurge: 1 }
+  {{- end }}
+  selector:
+    matchLabels: {{- include "agentgate.selector" . | nindent 6 }}
+  template:
+    metadata:
+      labels: {{- include "agentgate.selector" . | nindent 8 }}
+      annotations:
+        checksum/config: {{ .Values.config | sha256sum }}
+    spec:
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: {{ .Values.terminationGracePeriodSeconds }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: gateway
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command: ["sh", "-c"]
+          {{- $seed := ternary "agentgate seed --config /config/agentgate.yaml && " "" .Values.seedDemo }}
+          args:
+            - {{ printf "%sexec agentgate serve --host 0.0.0.0 --port 8080 --config /config/agentgate.yaml" $seed | quote }}
+          {{- with .Values.existingSecret }}
+          envFrom:
+            - secretRef: { name: {{ . }} }
+          {{- end }}
+          ports:
+            - name: http
+              containerPort: 8080
+          readinessProbe:            # storage reachable and not draining
+            httpGet: { path: /readyz, port: http }
+            periodSeconds: 5
+            failureThreshold: 2
+          livenessProbe:
+            httpGet: { path: /healthz, port: http }
+            initialDelaySeconds: 15
+            periodSeconds: 20
+          lifecycle:
+            preStop:                 # let endpoints drop the pod before uvicorn stops accepting
+              exec: { command: ["sh", "-c", "sleep 5"] }
+          resources: {{- toYaml .Values.resources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+          volumeMounts:
+            - { name: config, mountPath: /config, readOnly: true }
+            {{- if not $scale }}
+            - { name: data, mountPath: /data }
+            {{- end }}
+            - { name: tmp, mountPath: /tmp }
+      volumes:
+        - name: config
+          configMap: { name: {{ include "agentgate.fullname" . }} }
+        {{- if not $scale }}
+        - name: data
+          persistentVolumeClaim: { claimName: {{ include "agentgate.fullname" . }}-data }
+        {{- end }}
+        - name: tmp
+          emptyDir: {}

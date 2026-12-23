@@ -28,7 +28,11 @@ providers:
     enabled: false                          # opt-in egress
 
 models:
-  mock:   { provider: mock,  model: "mock-1" }
+  # Two offline mock tiers so routing works with no network. Their prices are invented
+  # for demos only; never read savings from mock runs.
+  mock:        { provider: mock,  model: "mock-1", usd_per_1k_in: 0.00015, usd_per_1k_out: 0.0006 }
+  mock-strong: { provider: mock,  model: "mock-2", usd_per_1k_in: 0.0025, usd_per_1k_out: 0.01 }
+  premium:     { provider: mock,  model: "mock-3", usd_per_1k_in: 0.015, usd_per_1k_out: 0.06 }
   cheap:  { provider: local, model: "llama3.2:3b" }
   strong: { provider: openai, model: "gpt-4o", usd_per_1k_in: 0.0025, usd_per_1k_out: 0.01 }
 
@@ -38,15 +42,52 @@ policy:
     - name: demo-team-no-paid-models
       effect: deny
       teams: [demo]
-      models: [strong]
+      models: [strong, premium]
+
+routing:
+  # Clients send model "agentgate/auto" to opt in. First matching rule wins (ADR-0014).
+  auto_model: agentgate/auto
+  default: mock
+  rules:
+    - name: explicit-strong          # header X-AgentGate-Route: strong
+      when: { route_header: strong }
+      route: mock-strong
+    - name: tool-use
+      when: { has_tools: true }
+      route: mock-strong
+    - name: long-prompt
+      when: { prompt_tokens_gt: 1500 }
+      route: mock-strong
+    - name: hard-task-words
+      when: { keywords: [prove, refactor, debug, architecture, step by step] }
+      route: mock-strong
+  fallback:                          # once, never chained; skipped if policy/budget forbid
+    to: mock-strong
+    on_errors: [timeout, upstream_error, connection_error]
 
 redaction:
   enabled: true
   detectors: null           # null = all detectors
 
+injection:
+  # Heuristic prompt-injection tripwire on non-system messages (ADR-0016).
+  # off | flag (record + UI badge) | block (400 prompt_injection_detected)
+  mode: flag
+
+response_scan:
+  # Secret scanning of model output (ADR-0017): off | flag | redact.
+  # redact: non-stream replies are redacted before the client sees them; for streams
+  # only the stored trace is redacted (the client already received the chunks).
+  mode: flag
+
 network:
   # Private, loopback, link-local and metadata addresses are blocked unless listed here.
   allow_private: ["127.0.0.1/32", "::1/128"]
+
+admin:
+  # Trace API (/admin) and UI (/ui). Separate from gateway keys. Demo key "ag-admin-demo-change-me".
+  key_sha256: "d731bb8b5a029e205d8dbee2eac9f371bbc9b72051713d876a27b3c75140a337"
+  allow_clients: ["127.0.0.1/32", "::1/128"]   # client IPs allowed to reach /admin and /ui
 
 trace:
   db_path: "data/agentgate.db"

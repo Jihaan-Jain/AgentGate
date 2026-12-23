@@ -22,7 +22,7 @@ flowchart LR
     STR --> A
     STR --> REC[trace.recorder<br/>async queue]
     CAS --> A
-    REC --> DB[(SQLite WAL)]
+    REC --> DB[(SQLite WAL or Postgres)]
     UI[ui: timeline + diff<br/>static HTML/JS] --> TAPI[api.traces]
     TAPI --> DB
     CFG[config.yaml] -.-> AUTH & RED & POL & BUD & RT & PRV
@@ -32,7 +32,7 @@ flowchart LR
 |---|---|
 | `config` | Load + validate YAML into pydantic models; refuse to start if invalid |
 | `api/openai` | OpenAI-compatible endpoints: `POST /v1/chat/completions`, `GET /v1/models` |
-| `api/traces` | Read-only JSON API for sessions, runs, steps, diff |
+| `api/traces` | Read-only JSON API under `/admin` (runs, steps, diff), admin key (ADR-0012) |
 | `auth` | Map `Authorization: Bearer ag-…` to a gateway key + policy |
 | `redaction` | Detect + mask PII/secrets in request messages |
 | `policy` | Model allow-list, `max_tokens` cap, blocked patterns |
@@ -40,8 +40,9 @@ flowchart LR
 | `routing` | Resolve `agentgate/auto` or alias to a concrete provider model |
 | `providers` | Upstream adapters behind one `Provider` protocol |
 | `streaming` | Tee SSE to the client, assemble the response, time TTFT |
-| `trace` | Schema, async recorder, SQLite store |
+| `trace` | Migrations, async recorder, SQL store on SQLite or Postgres (ADR-0018) |
 | `replay` / `diff` | Deterministic replay (ADR-0005); step-aligned run diff |
+| `ui` | Static timeline + diff UI at `/ui`; CSP and client allowlist for `/ui` and `/admin` |
 | `pricing` | Per-model USD/token table from YAML |
 
 ## 2. Request lifecycle
@@ -57,7 +58,7 @@ flowchart LR
 9. **Account.** Use provider-reported token usage if present, otherwise an estimate with `token_source=estimated`. Compute the cost and update the ledger.
 10. **Record.** Enqueue the step to the recorder. The response never waits on SQLite (see failure modes).
 
-## 3. Trace schema (SQLite)
+## 3. Trace schema (same tables on SQLite and Postgres; Postgres adds shared-state tables, see ADR-0018)
 
 ```
 sessions(id TEXT PK, gateway_key_id, label, created_at, metadata_json)
@@ -69,7 +70,8 @@ steps(id TEXT PK, run_id FK, seq INT, started_at, ended_at,
       request_hash,          -- sha256(canonical request), replay key
       response_json,         -- assembled; partial if stream broke
       stream BOOL, status,   -- ok|timeout|upstream_error|stream_error|
-                             -- client_cancelled|budget_exceeded|policy_violation
+                             -- client_cancelled|budget_exceeded|policy_denied|
+                             -- rate_limited|redaction_failed|internal_error
       http_status, error,
       prompt_tokens, completion_tokens, token_source,  -- provider|estimated
       cost_usd, ttft_ms, latency_ms,
@@ -147,6 +149,7 @@ The `when` keys are `has_tools`, `prompt_tokens_gt`, `last_user_matches`,
 `header_equals` and `any`/`all`. Unknown keys fail config validation.
 
 ## 6. Failure modes
+Scale-out failure behaviour (Postgres down, overload, pod drain) is in docs/SCALING.md.
 
 | Failure | Detection | Client sees | Trace status | Notes |
 |---|---|---|---|---|

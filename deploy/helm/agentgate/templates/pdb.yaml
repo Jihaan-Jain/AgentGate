@@ -1,0 +1,11 @@
+{{- if .Values.scaleOut.enabled }}
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ include "agentgate.fullname" . }}
+  labels: {{- include "agentgate.labels" . | nindent 4 }}
+spec:
+  minAvailable: {{ .Values.scaleOut.podDisruptionBudget.minAvailable }}
+  selector:
+    matchLabels: {{- include "agentgate.selector" . | nindent 6 }}
+{{- end }}

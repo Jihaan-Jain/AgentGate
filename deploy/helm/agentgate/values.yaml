@@ -1,0 +1,85 @@
+# Two shapes (ADR-0018, docs/SCALING.md):
+# - single node (default): one replica, SQLite on a PersistentVolume, Recreate rollouts.
+# - scale out: scaleOut.enabled=true, trace.backend: postgres in the config below, and
+#   AGENTGATE_DATABASE_URL in existingSecret. Then pods are stateless: rolling updates,
+#   an HPA and a PodDisruptionBudget. Budgets and rate limits are exact across replicas.
+
+image:
+  repository: agentgate          # build and push: docker build -t <registry>/agentgate:<tag> .
+  tag: local
+  pullPolicy: IfNotPresent
+
+service:
+  type: ClusterIP                # expose agents' traffic through your ingress/mesh with TLS
+  port: 8080
+
+# Env vars from an existing Secret (e.g. OPENAI_API_KEY). Never put provider keys in values.
+existingSecret: ""
+
+# Seed demo traces into an empty trace DB on start. Turn off in production.
+seedDemo: true
+
+scaleOut:
+  enabled: false
+  replicas: 3                    # used when autoscaling is off
+  autoscaling:
+    enabled: true
+    minReplicas: 3
+    maxReplicas: 10
+    targetCPUUtilizationPercentage: 70
+  podDisruptionBudget:
+    minAvailable: 2
+
+# Time for in-flight requests (long streams included) to finish on shutdown.
+terminationGracePeriodSeconds: 60
+
+persistence:                     # single node only
+  size: 5Gi
+  storageClass: ""               # "" = cluster default
+  accessMode: ReadWriteOnce
+
+resources:
+  requests: { cpu: 100m, memory: 256Mi }
+  limits: { memory: 1Gi }
+
+# The gateway config, mounted at /config/agentgate.yaml. Replace the demo key hashes
+# (docs/DEPLOYING_AT_A_CUSTOMER.md, section 4) before real use.
+# /admin and /ui: `kubectl port-forward` arrives from 127.0.0.1, which the default allows.
+# Behind an ingress, add the ingress pods' addresses to admin.allow_clients.
+config: |
+  version: 1
+  gateway_keys:
+    - id: demo-agent
+      key_sha256: "a0bd1309f44c85258544b3e062793abe015e65ef2424beaad2114ca9ceb137e0"
+      team: demo
+      budget: { window_seconds: 86400, max_tokens: 200000, max_cost_usd: 5.00, rpm: 60 }
+  providers:
+    mock: { type: mock }
+    openai:
+      type: openai_compat
+      base_url: "https://api.openai.com/v1"
+      api_key_env: OPENAI_API_KEY
+      enabled: false
+  models:
+    mock:        { provider: mock, model: "mock-1", usd_per_1k_in: 0.00015, usd_per_1k_out: 0.0006 }
+    mock-strong: { provider: mock, model: "mock-2", usd_per_1k_in: 0.0025, usd_per_1k_out: 0.01 }
+    premium:     { provider: mock, model: "mock-3", usd_per_1k_in: 0.015, usd_per_1k_out: 0.06 }
+    strong:      { provider: openai, model: "gpt-4o", usd_per_1k_in: 0.0025, usd_per_1k_out: 0.01 }
+  policy:
+    default: allow
+    rules:
+      - { name: demo-team-no-paid-models, effect: deny, teams: [demo], models: [strong, premium] }
+  routing:
+    default: mock
+    rules:
+      - { name: tool-use, when: { has_tools: true }, route: mock-strong }
+      - { name: hard-task-words, when: { keywords: [prove, refactor, debug, step by step] }, route: mock-strong }
+    fallback: { to: mock-strong }
+  redaction: { enabled: true }
+  injection: { mode: flag }
+  response_scan: { mode: flag }
+  network: { allow_private: [] }
+  admin:
+    key_sha256: "d731bb8b5a029e205d8dbee2eac9f371bbc9b72051713d876a27b3c75140a337"
+    allow_clients: ["127.0.0.1/32", "::1/128"]
+  trace: { db_path: "/data/agentgate.db" }

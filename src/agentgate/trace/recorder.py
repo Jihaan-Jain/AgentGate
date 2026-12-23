@@ -10,18 +10,22 @@ import logging
 
 from agentgate.logs import log_event
 from agentgate.trace.models import Step
-from agentgate.trace.store import TraceStore
+from agentgate.trace.store import SqlTraceStore
 
 _BATCH = 100
 
 
 class Recorder:
-    def __init__(self, store: TraceStore, max_queue: int = 10_000) -> None:
+    def __init__(self, store: SqlTraceStore, max_queue: int = 10_000) -> None:
         self._store = store
         self._queue: asyncio.Queue[Step] = asyncio.Queue(maxsize=max_queue)
         self._task: asyncio.Task[None] | None = None
         self.dropped = 0
         self.failed = 0
+
+    @property
+    def queue_depth(self) -> int:
+        return self._queue.qsize()
 
     async def start(self) -> None:
         self._task = asyncio.create_task(self._run(), name="trace-writer")

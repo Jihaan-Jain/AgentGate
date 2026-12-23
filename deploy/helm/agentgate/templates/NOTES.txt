@@ -1,0 +1,17 @@
+{{- if .Values.scaleOut.enabled }}
+AgentGate is running scaled out on Postgres (stateless pods; budgets shared exactly).
+{{- else }}
+AgentGate is running as a single replica on SQLite. To scale out, see docs/SCALING.md.
+{{- end }}
+
+UI and admin API (loopback is allowed by default):
+  kubectl port-forward svc/{{ include "agentgate.fullname" . }} 8080:{{ .Values.service.port }}
+  open http://127.0.0.1:8080/ui/
+
+Agents in the cluster use:
+  OPENAI_BASE_URL=http://{{ include "agentgate.fullname" . }}.{{ .Release.Namespace }}.svc:{{ .Values.service.port }}/v1
+
+{{- if contains "a0bd1309f44c85258544b3e062793abe015e65ef2424beaad2114ca9ceb137e0" .Values.config }}
+
+WARNING: the public demo gateway key is configured. Replace it before real use.
+{{- end }}

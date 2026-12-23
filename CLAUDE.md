@@ -27,6 +27,8 @@ safe, cheap and debuggable. It:
   stop.
 - Ask the user only for irreversible decisions. Otherwise choose and log an
   ADR.
+- After every milestone, update docs/HANDOFF.md (status, next actions,
+  suggested commits) before starting the next one.
 
 ## Git and attribution
 - Never run `git commit`, `git push` or any other git write command. The user

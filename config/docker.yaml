@@ -1,0 +1,100 @@
+# AgentGate config for docker compose (docker-compose.yml mounts it at /config).
+# Same as config/agentgate.yaml except: Ollama via the compose service name, the compose
+# bridge network allowed for egress (Ollama only) and for /admin + /ui, and data in /data.
+# Default: nothing leaves the machine (mock + local Ollama only).
+version: 1
+
+gateway_keys:
+  # Demo key "ag-demo-key-change-me". AgentGate logs a warning while it is configured.
+  # Replace it: python -c "import hashlib;print(hashlib.sha256(b'<your key>').hexdigest())"
+  - id: demo-agent
+    key_sha256: "a0bd1309f44c85258544b3e062793abe015e65ef2424beaad2114ca9ceb137e0"
+    team: demo
+    budget:
+      window_seconds: 86400      # sliding 24h window
+      max_tokens: 200000
+      max_cost_usd: 5.00
+      rpm: 60
+
+providers:
+  mock:
+    type: mock
+  local:
+    type: openai_compat
+    base_url: "http://ollama:11434/v1"      # compose profile "ollama"; fixed IP 172.28.0.10
+    connect_timeout: 5
+    read_timeout: 120
+  openai:
+    type: openai_compat
+    base_url: "https://api.openai.com/v1"
+    api_key_env: OPENAI_API_KEY
+    enabled: false                          # opt-in egress
+
+models:
+  # Two offline mock tiers so routing works with no network. Their prices are invented
+  # for demos only; never read savings from mock runs.
+  mock:        { provider: mock,  model: "mock-1", usd_per_1k_in: 0.00015, usd_per_1k_out: 0.0006 }
+  mock-strong: { provider: mock,  model: "mock-2", usd_per_1k_in: 0.0025, usd_per_1k_out: 0.01 }
+  premium:     { provider: mock,  model: "mock-3", usd_per_1k_in: 0.015, usd_per_1k_out: 0.06 }
+  cheap:  { provider: local, model: "llama3.2:3b" }
+  strong: { provider: openai, model: "gpt-4o", usd_per_1k_in: 0.0025, usd_per_1k_out: 0.01 }
+
+policy:
+  default: allow            # allow | deny
+  rules:                    # deny overrides allow; unset selectors match anything
+    - name: demo-team-no-paid-models
+      effect: deny
+      teams: [demo]
+      models: [strong, premium]
+
+routing:
+  # Clients send model "agentgate/auto" to opt in. First matching rule wins (ADR-0014).
+  auto_model: agentgate/auto
+  default: mock
+  rules:
+    - name: explicit-strong          # header X-AgentGate-Route: strong
+      when: { route_header: strong }
+      route: mock-strong
+    - name: tool-use
+      when: { has_tools: true }
+      route: mock-strong
+    - name: long-prompt
+      when: { prompt_tokens_gt: 1500 }
+      route: mock-strong
+    - name: hard-task-words
+      when: { keywords: [prove, refactor, debug, architecture, step by step] }
+      route: mock-strong
+  fallback:                          # once, never chained; skipped if policy/budget forbid
+    to: mock-strong
+    on_errors: [timeout, upstream_error, connection_error]
+
+redaction:
+  enabled: true
+  detectors: null           # null = all detectors
+
+injection:
+  # Heuristic prompt-injection tripwire on non-system messages (ADR-0016).
+  # off | flag (record + UI badge) | block (400 prompt_injection_detected)
+  mode: flag
+
+response_scan:
+  # Secret scanning of model output (ADR-0017): off | flag | redact.
+  # redact: non-stream replies are redacted before the client sees them; for streams
+  # only the stored trace is redacted (the client already received the chunks).
+  mode: flag
+
+network:
+  # Private, loopback, link-local and metadata addresses are blocked unless listed here.
+  # Only the Ollama container, never the whole bridge network.
+  allow_private: ["172.28.0.10/32"]
+
+admin:
+  # Trace API (/admin) and UI (/ui). Separate from gateway keys. Demo key "ag-admin-demo-change-me".
+  key_sha256: "d731bb8b5a029e205d8dbee2eac9f371bbc9b72051713d876a27b3c75140a337"
+  # Requests from the host arrive via the bridge gateway 172.28.0.1. The port is published on
+  # 127.0.0.1 only, so only this machine reaches it. Docker Desktop may present another
+  # address: the gateway logs it as admin.client_denied; add it here if the UI returns 403.
+  allow_clients: ["127.0.0.1/32", "::1/128", "172.28.0.1/32"]
+
+trace:
+  db_path: "/data/agentgate.db"

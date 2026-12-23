@@ -1,0 +1,21 @@
+{{- if and .Values.scaleOut.enabled .Values.scaleOut.autoscaling.enabled }}
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: {{ include "agentgate.fullname" . }}
+  labels: {{- include "agentgate.labels" . | nindent 4 }}
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: {{ include "agentgate.fullname" . }}
+  minReplicas: {{ .Values.scaleOut.autoscaling.minReplicas }}
+  maxReplicas: {{ .Values.scaleOut.autoscaling.maxReplicas }}
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: {{ .Values.scaleOut.autoscaling.targetCPUUtilizationPercentage }}
+{{- end }}

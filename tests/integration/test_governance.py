@@ -79,7 +79,14 @@ async def test_redaction_failure_fails_closed(
     resp = await gateway.client.post(URL, json=chat(text=PII_TEXT))
     assert resp.status_code == 500 and resp.json()["error"]["code"] == "redaction_failed"
     assert not route.called
-    assert await gateway.steps() == []
+    (step,) = await gateway.steps()
+    assert step["status"] == "redaction_failed" and step["http_status"] == 500
+    assert step["error"] == "redactor crashed: RuntimeError"
+    assert step["cost_usd"] == 0 and step["prompt_tokens"] == 0
+    assert resp.headers["X-AgentGate-Step"] == step["id"]
+    stored = json.dumps(step)
+    assert all(raw not in stored for raw in RAW_VALUES)
+    assert "detector crashed" not in stored
 
 
 async def test_redaction_can_be_disabled(tmp_path: Path, upstream: respx.MockRouter) -> None:

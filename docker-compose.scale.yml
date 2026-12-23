@@ -1,0 +1,93 @@
+# Scale-out profile (ADR-0018, docs/SCALING.md): 3 stateless gateway replicas on Postgres,
+# behind nginx on http://127.0.0.1:${AGENTGATE_PORT:-8080}. Budgets, rate limits and run
+# sequence numbers are shared exactly across replicas.
+#
+#   docker compose -f docker-compose.scale.yml up --build
+#   docker compose -f docker-compose.scale.yml up --scale gateway=5    # more replicas
+#
+# Local demo only: change POSTGRES_PASSWORD in .env, and use a managed Postgres in production.
+x-db-url: &db-url "postgresql://agentgate:${POSTGRES_PASSWORD:-agentgate-local}@postgres:5432/agentgate"
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: agentgate
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-agentgate-local}
+      POSTGRES_DB: agentgate
+    volumes:
+      - agentgate-pg:/var/lib/postgresql/data
+    networks: [agentgate-scale]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U agentgate -d agentgate"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+    restart: unless-stopped
+
+  # One-shot: runs migrations and seeds demo data once, before any replica starts.
+  seed:
+    build: .
+    image: agentgate:local
+    command: ["agentgate", "seed", "--config", "/config/agentgate.yaml"]
+    environment:
+      AGENTGATE_DATABASE_URL: *db-url
+    volumes:
+      - ./config/scale.yaml:/config/agentgate.yaml:ro
+    networks: [agentgate-scale]
+    depends_on:
+      postgres: { condition: service_healthy }
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+
+  gateway:
+    image: agentgate:local
+    command: ["agentgate", "serve", "--host", "0.0.0.0", "--port", "8080",
+              "--config", "/config/agentgate.yaml", "--workers", "${AGENTGATE_WORKERS:-1}"]
+    deploy:
+      replicas: 3
+    environment:
+      AGENTGATE_DATABASE_URL: *db-url
+    env_file:
+      - path: .env
+        required: false
+    volumes:
+      - ./config/scale.yaml:/config/agentgate.yaml:ro
+    networks: [agentgate-scale]
+    depends_on:
+      seed: { condition: service_completed_successfully }
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(urllib.request.urlopen('http://127.0.0.1:8080/readyz', timeout=2).status != 200)"]
+      interval: 5s
+      timeout: 3s
+      retries: 3
+    stop_grace_period: 60s
+    restart: unless-stopped
+    read_only: true
+    tmpfs: [/tmp]
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+
+  lb:
+    image: nginx:1.27-alpine
+    ports:
+      - "127.0.0.1:${AGENTGATE_PORT:-8080}:8080"   # loopback only
+    volumes:
+      - ./deploy/nginx.conf:/etc/nginx/conf.d/default.conf:ro
+    networks:
+      agentgate-scale:
+        ipv4_address: 172.29.0.3                   # admin.allow_clients in config/scale.yaml
+    depends_on:
+      gateway: { condition: service_healthy }
+    restart: unless-stopped
+
+networks:
+  agentgate-scale:
+    ipam:
+      config:
+        - subnet: 172.29.0.0/16
+          ip_range: 172.29.1.0/24     # dynamic addresses; 172.29.0.3 stays free for lb
+
+volumes:
+  agentgate-pg:

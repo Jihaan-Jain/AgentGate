@@ -27,4 +27,9 @@ check time and a private one at connect time), and a boolean is too coarse.
 - The rebinding window is closed, because the check and the connect use the same IP.
 - Relies on replacing httpx's private `_pool` attribute (httpx has no public hook). A test
   makes a real loopback connection through the guard to catch breakage on upgrades.
+- Because of that private attribute, `pyproject.toml` pins httpx to an exact version
+  (`httpx==0.29.0`, Phase 3). A minor or patch release may rename or restructure `_pool`, and a
+  range pin would let that slip in silently. httpcore, which netguard imports directly, is
+  declared with a major-version range. Upgrade httpx deliberately: bump the pin, run the
+  loopback test, then release.
 - Docker deployments must allowlist the compose network range (Phase 5).

@@ -1,0 +1,37 @@
+:root { --ok: #1a7f37; --err: #cf222e; --warn: #9a6700; --muted: #656d76; --line: #d0d7de; }
+* { box-sizing: border-box; }
+body { margin: 0; font: 14px/1.4 system-ui, sans-serif; color: #1f2328; }
+header { display: flex; justify-content: space-between; align-items: center;
+         padding: 8px 16px; border-bottom: 1px solid var(--line); }
+.brand { font-weight: 600; text-decoration: none; color: inherit; }
+main { padding: 16px; }
+h2 { margin: 0 0 12px; font-size: 18px; }
+table { border-collapse: collapse; width: 100%; }
+th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line);
+         vertical-align: top; }
+th { color: var(--muted); font-weight: 500; }
+td.num { text-align: right; font-variant-numeric: tabular-nums; }
+.filters { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 12px; }
+.error { color: var(--err); padding: 0 16px; }
+.muted { color: var(--muted); }
+.status { font-weight: 600; }
+.status-ok { color: var(--ok); }
+.status-err { color: var(--err); }
+.status-deny { color: var(--warn); }
+.bar { height: 8px; background: #e6e9ed; border-radius: 4px; min-width: 120px; }
+.bar > span { display: block; height: 100%; border-radius: 4px; }
+.bar.cost > span { background: #8250df; }
+.bar.latency > span { background: #0969da; }
+.badge { display: inline-block; padding: 0 6px; margin: 0 4px 2px 0; border-radius: 10px;
+         background: #fff8c5; border: 1px solid #d4a72c; font-size: 12px; }
+pre { white-space: pre-wrap; word-break: break-word; background: #f6f8fa; padding: 8px;
+      margin: 4px 0; max-height: 320px; overflow: auto; }
+tr.step { cursor: pointer; }
+tr.first-div { outline: 3px solid var(--err); outline-offset: -3px; }
+tr.first-div td:first-child::after { content: " first divergence"; color: var(--err);
+                                     font-weight: 600; }
+.changed { background: #ffebe9; }
+.diff td { width: 45%; }
+.diff td:first-child { width: 10%; }
+button { cursor: pointer; }
+.badge-warn { background: #fde7c7; color: #7a3d00; }

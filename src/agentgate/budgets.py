@@ -1,5 +1,8 @@
 """Per-key token/cost budgets over a sliding window, and requests-per-minute (ADR-0008).
 
+This is the single-node ledger, kept in memory; shared_state.PgBudgets is the multi-replica
+one (ADR-0018). Both satisfy backends.Budgets.
+
 `reserve` is synchronous (no await), so concurrent requests on one event loop can't both
 pass the check. Each reservation holds the estimate until `settle` replaces it with
 actual usage. Overruns are recorded and block the next request.
@@ -61,11 +64,11 @@ class BudgetLedger:
             if len(requests) >= limit.rpm:
                 return Denied("rate_limited", "rate_limit_exceeded",
                               f"Rate limit of {limit.rpm} requests/minute exceeded.",
-                              _retry(requests[0] + _MINUTE - now))
+                              retry_seconds(requests[0] + _MINUTE - now))
         usage = self._usage[key_id]
         while usage and usage[0].ts <= now - limit.window_seconds:
             usage.popleft()
-        retry = _retry(usage[0].ts + limit.window_seconds - now) if usage else 1
+        retry = retry_seconds(usage[0].ts + limit.window_seconds - now) if usage else 1
         used_tokens, used_cost = sum(r.tokens for r in usage), sum(r.cost for r in usage)
         if limit.max_tokens is not None and used_tokens + tokens > limit.max_tokens:
             return Denied("budget_exceeded", "budget_exceeded",
@@ -81,13 +84,17 @@ class BudgetLedger:
             requests.append(now)
         return reservation
 
+    async def admit(self, key_id: str, tokens: int, cost: float) -> Reservation | Denied | None:
+        return self.reserve(key_id, tokens, cost)
+
     def completion_estimate(self, key_id: str) -> int:
         limit = self._limits.get(key_id)
         return limit.default_completion_tokens if limit else 0
 
     @staticmethod
-    def settle(reservation: Reservation, tokens: int, cost: float) -> None:
-        reservation.tokens, reservation.cost = tokens, cost
+    def settle(reservation: object, tokens: int, cost: float) -> None:
+        if isinstance(reservation, Reservation):
+            reservation.tokens, reservation.cost = tokens, cost
 
 
 def _prune_ts(items: deque[float], cutoff: float) -> None:
@@ -95,5 +102,5 @@ def _prune_ts(items: deque[float], cutoff: float) -> None:
         items.popleft()
 
 
-def _retry(seconds: float) -> int:
+def retry_seconds(seconds: float) -> int:
     return max(1, math.ceil(seconds))
