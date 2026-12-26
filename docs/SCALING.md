@@ -68,6 +68,13 @@ docker run --rm -i --network agentgate_agentgate-scale -e BASE_URL=http://lb:808
 ```
 The `loadtest` key exists only in `config/scale.yaml`; remove it outside load tests.
 
+**On a real Linux server:** the `Load test` workflow (`.github/workflows/loadtest.yml`) runs
+the same stack and k6 script on a GitHub-hosted machine and writes a p50/p95/p99 table to
+the run's summary. Start it from the Actions tab ("Run workflow"); choose the rates, the
+duration and workers per replica. It also runs the benchmark on local Ollama models.
+Locally (Windows, Docker Desktop) the workflow's k6 step gave: 50 req/s p95 18 ms,
+100 req/s p95 38 ms, 0 failures. Measured on 2026-12-27.
+
 ## Verified on Kubernetes
 Docker Desktop's Kubernetes (v1.34) with the chart in both modes, Postgres 16 in-cluster:
 | Check | Result |

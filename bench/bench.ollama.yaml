@@ -1,0 +1,42 @@
+# Real-model benchmark on local Ollama: free, and no prompt leaves the machine.
+#   docker run -d --name ollama -p 127.0.0.1:11434:11434 -v ollama:/root/.ollama ollama/ollama
+#   docker exec ollama ollama pull llama3.2:1b
+#   docker exec ollama ollama pull llama3.2:3b
+#   python -m bench.run --config bench/bench.ollama.yaml --update-docs
+# Local models have no per-token price, so cost columns read $0: compare accuracy and latency.
+version: 1
+
+gateway_keys:
+  - id: bench
+    key_sha256: "06668878c524973ff1e6c3b3c236efc1b5f4b96f4de8ecec3cc8f45611fa6565"
+
+providers:
+  local:
+    type: openai_compat
+    base_url: "http://127.0.0.1:11434/v1"
+    connect_timeout: 5
+    read_timeout: 300          # the first call loads the model into memory
+
+models:
+  cheap:  { provider: local, model: "llama3.2:1b" }
+  strong: { provider: local, model: "llama3.2:3b" }
+
+routing:
+  default: cheap
+  rules:
+    - name: arithmetic-or-reversal
+      when: { keywords: [calculate, reverse] }
+      route: strong
+    - name: long-prompt
+      when: { prompt_tokens_gt: 1500 }
+      route: strong
+  fallback: { to: strong }
+
+redaction:
+  enabled: true
+
+network:
+  allow_private: ["127.0.0.1/32"]   # the Ollama port published on loopback only
+
+trace:
+  db_path: "data/bench-ollama.db"

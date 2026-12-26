@@ -20,7 +20,8 @@ def shipped(tmp_path: Path, name: str = "config/agentgate.yaml") -> Path:
 
 @pytest.mark.parametrize("name", ["config/agentgate.yaml", "config/docker.yaml",
                                   "config/scale.yaml",
-                                  "bench/bench.yaml", "bench/bench.real.example.yaml"])
+                                  "bench/bench.yaml", "bench/bench.real.example.yaml",
+                                  "bench/bench.ollama.yaml"])
 def test_shipped_configs_are_valid(name: str) -> None:
     load_config(name)
 

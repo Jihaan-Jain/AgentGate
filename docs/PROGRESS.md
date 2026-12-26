@@ -101,11 +101,16 @@
   UI restyled throughout. Checked in headless Chrome at desktop and 720 px widths.
 - CI fixes: SQLite connection lock + cooperative retention stop (shutdown segfault on Linux),
   recorder flush before replay. Kubernetes and Ollama verified (docs/SCALING.md, HANDOFF.md).
+- Verification pass (2026-12-27): gateway suite on Postgres 175 passed (dashboard included);
+  real-model benchmark on local Ollama (llama3.2 1B vs 3B): accuracy 79.5% always-strong vs
+  75.5% routed, 87% agreement; laptop latency unreliable (swapping). New manual `Load test`
+  workflow runs k6 and the Ollama benchmark on a GitHub-hosted server.
 
 ## Next
 - Commit and push; watch the first run of the new CI jobs.
-- Helm install with a managed Postgres on a real cluster, and rerun the load test there.
-- Real-provider benchmark.
+- Run the `Load test` workflow from the Actions tab; record its numbers in SCALING.md
+  and BENCHMARKS.md.
+- Paid-provider benchmark (`bench/bench.real.example.yaml`) when an API key is available.
 
 ## Decisions
 - ADR-0001: Python 3.12, FastAPI, httpx, pydantic v2, stdlib sqlite3.

@@ -31,6 +31,9 @@ section for real results is left for whoever runs them.
   after normalization.
 
 ## Running it
+Free, with no API key: `bench/bench.ollama.yaml` runs the benchmark on local Ollama
+(llama3.2 1B as cheap, 3B as strong); its header has the setup commands.
+
 ```powershell
 .venv\Scripts\python.exe -m bench.run --config bench/bench.yaml --update-docs        # mock, offline
 copy bench\bench.real.example.yaml bench\bench.real.yaml                             # then edit prices
@@ -70,7 +73,25 @@ Paste or generate real-provider results here. Record the models, the date and th
 list you used.
 
 <!-- BENCH:REAL:START -->
-(no real run yet)
+### 2026-12-26: local Ollama (llama3.2 1B and 3B, CPU)
+
+Config `bench/bench.ollama.yaml`; 200 tasks (50 classification, 50 extraction, 50 factual, 50 format).
+
+| Arm | Client model | Models used | Cost (USD) | p50 ms | p95 ms | Accuracy | Errors |
+|---|---|---|---:|---:|---:|---:|---:|
+| always-strong | `strong` | strong x200 | 0.0000 | 589 | 1015 | 79.5% | 0 |
+| routed | `agentgate/auto` | cheap x150, strong x50 | 0.0000 | 629 | 2879 | 75.5% | 0 |
+
+| Category | always-strong | routed |
+|---|---:|---:|
+| classification | 100.0% | 70.0% |
+| extraction | 50.0% | 68.0% |
+| factual | 94.0% | 92.0% |
+| format | 74.0% | 72.0% |
+
+Routed answers matching always-strong answers (normalized): 87.0%.
+
+> **Accuracy is the result here; latency is not.** Answers are deterministic (temperature 0). The latency columns come from a laptop that was swapping (under 1 GB free memory), so they are not a fair speed comparison; rerun on a quiet machine or use the `Load test` workflow's benchmark job on GitHub. Local models have no per-token price, so cost is $0 for both arms.
 <!-- BENCH:REAL:END -->
 
 ## Limits of this benchmark

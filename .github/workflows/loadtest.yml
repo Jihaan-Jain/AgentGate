@@ -1,0 +1,115 @@
+# Load test and real-model benchmark on GitHub-hosted Linux servers (docs/SCALING.md,
+# docs/BENCHMARKS.md). Run it by hand: Actions tab -> "Load test" -> "Run workflow".
+# Results land in the run's summary page. Free on public repositories; no API keys needed.
+name: Load test
+
+on:
+  workflow_dispatch:
+    inputs:
+      rates:
+        description: "Request rates to try, req/s, space separated"
+        default: "100 200 400"
+      duration:
+        description: "Duration of each step (k6 format)"
+        default: "60s"
+      workers:
+        description: "Worker processes per replica (3 replicas)"
+        default: "1"
+      benchmark:
+        description: "Also run the 200-task benchmark on local Ollama (llama3.2 1B vs 3B)"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  load:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+      - name: Machine
+        run: |
+          {
+            echo "## Machine"
+            echo '```'
+            lscpu | grep -E "Model name|^CPU\(s\)"
+            free -g | head -2
+            echo '```'
+            echo "3 replicas x ${{ inputs.workers }} worker(s), Postgres 16 and nginx on the same machine as k6; mock provider."
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Start the scale profile
+        env:
+          AGENTGATE_WORKERS: ${{ inputs.workers }}
+        run: docker compose -f docker-compose.scale.yml up -d --build --wait
+      - name: Run k6 at each rate
+        env:
+          RATES: ${{ inputs.rates }}
+          DURATION: ${{ inputs.duration }}
+        run: |
+          set -u
+          net=$(docker network ls --format '{{.Name}}' | grep scale)
+          {
+            echo "## Results"
+            echo "| Rate | Requests | p50 | p95 | p99 | Failed |"
+            echo "|---:|---:|---:|---:|---:|---:|"
+          } >> "$GITHUB_STEP_SUMMARY"
+          for rate in $RATES; do
+            case "$rate" in (*[!0-9]*|'') echo "bad rate: $rate"; exit 1;; esac
+            docker run --rm -i --network "$net" -v "$PWD:/out" \
+              -e BASE_URL=http://lb:8080 -e GATEWAY_KEY=ag-loadtest-key-change-me \
+              -e RATE="$rate" -e DURATION="$DURATION" \
+              grafana/k6 run --summary-trend-stats "med,p(95),p(99),max" \
+              --summary-export "/out/k6-$rate.json" - < load/k6.js || true
+            python3 - "$rate" >> "$GITHUB_STEP_SUMMARY" <<'EOF'
+          import json, sys
+          rate = sys.argv[1]
+          m = json.load(open(f"k6-{rate}.json"))["metrics"]
+          d, f = m["http_req_duration"], m["http_req_failed"]
+          reqs = m["http_reqs"]["count"]
+          print(f"| {rate}/s | {reqs} | {d['med']:.0f} ms | {d['p(95)']:.0f} ms | "
+                f"{d['p(99)']:.0f} ms | {100 * f['value']:.2f}% |")
+          EOF
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: k6-results
+          path: k6-*.json
+      - name: Logs on failure
+        if: failure()
+        run: docker compose -f docker-compose.scale.yml logs --tail 200
+
+  benchmark:
+    if: ${{ inputs.benchmark }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: Install
+        run: pip install -q -e .
+      - name: Start Ollama and pull the models
+        run: |
+          docker run -d --name ollama -p 127.0.0.1:11434:11434 -e OLLAMA_KEEP_ALIVE=60m \
+            -e OLLAMA_MAX_LOADED_MODELS=2 ollama/ollama:latest
+          for i in $(seq 1 30); do curl -fs http://127.0.0.1:11434/api/version && break; sleep 1; done
+          docker exec ollama ollama pull llama3.2:1b
+          docker exec ollama ollama pull llama3.2:3b
+          for m in llama3.2:1b llama3.2:3b; do   # load both before timing anything
+            curl -fs http://127.0.0.1:11434/api/generate \
+              -d "{\"model\":\"$m\",\"prompt\":\"hi\",\"stream\":false,\"options\":{\"num_predict\":1}}" >/dev/null
+          done
+      - name: Benchmark
+        run: |
+          python -m bench.run --config bench/bench.ollama.yaml --json bench-ollama.json > bench.md
+          { echo "## Benchmark: llama3.2 1B vs 3B on CPU"; lscpu | grep "Model name"; cat bench.md; } \
+            >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: benchmark
+          path: bench-ollama.json
