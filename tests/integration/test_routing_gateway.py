@@ -127,11 +127,19 @@ async def test_budget_downgrades_to_cheap_then_429(
     keys = [{"id": "test-agent", "key_sha256": hash_key(GATEWAY_KEY),
              "budget": {"max_cost_usd": 0.005}}]
     async with open_gateway(config(tmp_path, gateway_keys=keys)) as gw:
-        first = await gw.client.post(URL, json=body("prove this", max_tokens=10))
-        codes = [(await gw.client.post(URL, json=body("prove this", max_tokens=10))).status_code
-                 for _ in range(6)]  # each settles at $0.0006: the 6th has no room
+        async def call() -> int:
+            code = (await gw.client.post(URL, json=body("prove this", max_tokens=10))).status_code
+            # Postgres settles in the background (ADR-0018): until then the larger estimate
+            # holds the budget. Wait for it, so each call sees the previous one's real cost.
+            flush = getattr(gw.state.budgets, "flush", None)
+            if flush is not None:
+                await flush()
+            return code
+
+        first = await call()
+        codes = [await call() for _ in range(6)]  # each settles at $0.0006: the 6th has no room
         steps = await gw.steps()
-    assert first.status_code == 200 and sent_models(route)[0] == "gpt-cheap"
+    assert first == 200 and sent_models(route)[0] == "gpt-cheap"
     assert steps[0]["route_rule"] == "hard-words; skipped strong budget_exceeded"
     assert codes[-1] == 429 and steps[-1]["status"] == "budget_exceeded"
 

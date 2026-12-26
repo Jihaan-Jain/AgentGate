@@ -3,6 +3,7 @@
 import hashlib
 import json
 import os
+import uuid
 from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
@@ -34,12 +35,31 @@ if ON_POSTGRES and not PG_DSN:  # pragma: no cover
 requires_pg = pytest.mark.skipif(not PG_DSN, reason="set AGENTGATE_TEST_PG_DSN to run")
 
 
+# tmp_path names repeat between pytest sessions (pytest-0, pytest-1, ...), so a per-session
+# salt keeps one session from inheriting another's rows when the database is reused.
+_SESSION = uuid.uuid4().hex
+_SCHEMAS: set[str] = set()
+
+
 def pg_schema_dsn(tmp_path: Path) -> str:
     """A DSN whose tables live in a schema private to this test (same path, same schema)."""
-    schema = "t_" + hashlib.sha256(str(tmp_path).encode()).hexdigest()[:20]
+    schema = "t_" + hashlib.sha256(f"{_SESSION}:{tmp_path}".encode()).hexdigest()[:20]
     with psycopg.connect(PG_DSN, autocommit=True) as conn:
         conn.execute(sql.SQL("CREATE SCHEMA IF NOT EXISTS {}").format(sql.Identifier(schema)))
+    _SCHEMAS.add(schema)
     return make_conninfo(PG_DSN, options=f"-c search_path={schema}")
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _drop_test_schemas() -> Iterator[None]:
+    yield
+    if not _SCHEMAS:
+        return
+    with psycopg.connect(PG_DSN, autocommit=True) as conn:
+        conn.execute("SET lock_timeout = '5s'")
+        for schema in sorted(_SCHEMAS):
+            conn.execute(sql.SQL("DROP SCHEMA IF EXISTS {} CASCADE").format(
+                sql.Identifier(schema)))
 
 
 def make_config(tmp_path: Path, **overrides: Any) -> Config:

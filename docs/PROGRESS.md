@@ -105,6 +105,11 @@
   real-model benchmark on local Ollama (llama3.2 1B vs 3B): accuracy 79.5% always-strong vs
   75.5% routed, 87% agreement; laptop latency unreliable (swapping). New manual `Load test`
   workflow runs k6 and the Ollama benchmark on a GitHub-hosted server.
+- CI fix (2026-12-27): `test_budget_downgrades_to_cheap_then_429` was flaky on Postgres
+  (8 of 40 runs) because budget settlement is asynchronous there (ADR-0018); the test now
+  waits for settlement between calls (0 of 40). Test schemas are salted per session and
+  dropped at the end, so a reused database can't leak rows between sessions. Failing tests
+  now appear as GitHub annotations (pytest-github-actions-annotate-failures).
 
 ## Next
 - Commit and push; watch the first run of the new CI jobs.
