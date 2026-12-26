@@ -32,6 +32,8 @@ async function api(path) {
 }
 
 const fmtCost = (usd) => "$" + Number(usd).toFixed(6);
+const fmtTime = (iso) => new Date(iso).toLocaleString(undefined,
+  { dateStyle: "medium", timeStyle: "medium" });
 const fmtMs = (ms) => (ms === null || ms === undefined ? "-" : ms + " ms");
 // Runs are scoped by gateway key (ADR-0013), so a run is addressed as key/run.
 const runPath = (key, id) => encodeURIComponent(key) + "/" + encodeURIComponent(id);
@@ -77,7 +79,7 @@ async function runsView() {
     until: el("input", { type: "datetime-local", title: "until" }),
   };
   const tbody = el("tbody");
-  const more = el("button", { type: "button", hidden: true }, "Load more");
+  const more = el("button", { type: "button", hidden: true, className: "more" }, "Load more");
   const diffBtn = el("button", { type: "button" }, "Diff selected (2)");
   const form = el("form", { className: "filters" }, f.status, f.key, f.since, f.until,
     el("button", { type: "submit" }, "Filter"), diffBtn);
@@ -105,7 +107,7 @@ async function runsView() {
         el("td", { className: "num" }, r.total_tokens),
         el("td", { className: "num" }, fmtCost(r.total_cost_usd)),
         el("td", { className: "num" }, fmtMs(r.duration_ms)),
-        el("td", { className: "muted" }, r.started_at)));
+        el("td", { className: "muted", title: r.started_at }, fmtTime(r.started_at))));
     }
     cursor = page.next_cursor;
     more.hidden = !cursor;
@@ -120,9 +122,10 @@ async function runsView() {
   });
 
   const head = el("tr", {}, ...["", "Run", "Status", "Key", "Steps", "Tokens", "Cost",
-    "Duration", "Started"].map((h) => el("th", {}, h)));
+    "Duration", "Started"].map((h, i) => el("th", { className: i >= 4 && i <= 7 ? "num" : "" },
+    h)));
   view.replaceChildren(el("h2", {}, "Runs"), form,
-    el("table", {}, el("thead", {}, head), tbody), more);
+    el("div", { className: "table-card" }, el("table", {}, el("thead", {}, head), tbody)), more);
   await load(true);
 }
 
@@ -171,7 +174,7 @@ async function runView(key, id) {
     el("p", { className: "muted" }, `${run.status} \u00b7 ${run.step_count} steps \u00b7 ` +
       `${run.total_tokens} tokens \u00b7 ${fmtCost(run.total_cost_usd)} \u00b7 ` +
       `${fmtMs(run.duration_ms)} \u00b7 key ${run.gateway_key_id}`),
-    el("table", {}, el("thead", {}, head), tbody));
+    el("div", { className: "table-card" }, el("table", {}, el("thead", {}, head), tbody)));
 }
 
 // --- Diff ------------------------------------------------------------------------------
@@ -215,15 +218,233 @@ async function diffView(leftKey, left, rightKey, right) {
       el("th", {}, runLink(d.left_key_id, d.left_run_id)), el("th", {}, runLink(d.right_key_id, d.right_run_id)))), tbody));
 }
 
+// --- Dashboard -------------------------------------------------------------------------
+const SVG_NS = "http://www.w3.org/2000/svg";
+// svg("rect", {x: 1}) -> SVG element; attribute values and text are set as data, never markup.
+function svg(tag, attrs, ...children) {
+  const node = document.createElementNS(SVG_NS, tag);
+  for (const [name, value] of Object.entries(attrs || {})) node.setAttribute(name, String(value));
+  for (const child of children) node.append(child instanceof Node ? child : String(child));
+  return node;
+}
+
+const fmtInt = (n) => Number(n).toLocaleString();
+const fmtUsd = (usd) => "$" + (usd >= 1 ? usd.toFixed(2) : usd >= 0.01 ? usd.toFixed(4)
+  : usd.toFixed(6));
+const fmtPct = (part, whole) => (whole ? ((100 * part) / whole).toFixed(1) + "%" : "-");
+const fmtUpTo = (ms) => (ms === null ? "-" : "\u2264 " + fmtInt(ms) + " ms");
+// Buckets are UTC prefixes of an ISO time: "2026-12-23T07" (hour) or "2026-12-23" (day).
+const bucketDate = (start) => new Date(start + (start.length === 10 ? "T00:00:00Z" : ":00:00Z"));
+function bucketLabel(start, unit, long) {
+  const opts = unit === "day" ? { month: "short", day: "numeric" }
+    : long ? { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }
+    : { hour: "2-digit", minute: "2-digit" };
+  return bucketDate(start).toLocaleString(undefined, opts);
+}
+
+const OUTCOMES = [["ok", "Succeeded"], ["blocked", "Blocked (policy, budget, limits)"],
+  ["errors", "Failed"]];
+const RANGES = [["24h", "24 hours"], ["7d", "7 days"], ["30d", "30 days"]];
+
+function tile(label, value, note) {
+  return el("div", { className: "tile" }, el("div", { className: "tile-label" }, label),
+    el("div", { className: "tile-value" }, value),
+    note ? el("div", { className: "tile-note" }, note) : null);
+}
+
+function niceMax(n) {
+  const step = 10 ** Math.floor(Math.log10(n));
+  return Math.ceil(n / step) * step;
+}
+
+// Stacked bars of requests per bucket, one stack per time bucket, status-colored by outcome.
+function volumeChart(stats) {
+  const W = 760, H = 300, L = 44, R = 6, T = 8, B = 26;
+  const plotW = W - L - R, plotH = H - T - B;
+  const buckets = stats.series;
+  const top = niceMax(Math.max(1, ...buckets.map((b) => b.ok + b.blocked + b.errors)));
+  const y = (v) => T + plotH - (v / top) * plotH;
+  const slot = plotW / buckets.length;
+  const gap = slot > 6 ? 2 : 1;
+  const barW = Math.max(1, slot - gap);
+  const chart = svg("svg", { viewBox: `0 0 ${W} ${H}`, class: "chart", role: "img",
+    "aria-label": `Requests per ${stats.bucket}, by outcome` });
+  for (const t of top >= 2 ? [0, top / 2, top] : [0, top]) {
+    chart.append(svg("line", { x1: L, x2: W - R, y1: y(t), y2: y(t), class: t ? "grid" : "axis" }),
+      svg("text", { x: L - 8, y: y(t) + 4, "text-anchor": "end" }, fmtInt(t)));
+  }
+  const tip = el("div", { className: "tooltip", hidden: true });
+  const wrap = el("div", { className: "chart-wrap" }, chart, tip);
+  buckets.forEach((b, i) => {
+    const x = L + i * slot + gap / 2;
+    const group = svg("g", { class: "bucket", tabindex: "0" });
+    group.append(svg("rect", { x: L + i * slot, y: T, width: slot, height: plotH, class: "hit" }));
+    let base = 0;
+    for (const [kind] of OUTCOMES) {
+      if (!b[kind]) continue;
+      const lower = y(base) - (base ? 2 : 0); // 2px surface gap between stacked segments
+      const upper = y(base + b[kind]);
+      group.append(svg("rect", { x, y: upper, width: barW, height: Math.max(1, lower - upper),
+        rx: Math.min(2, barW / 2), class: "seg seg-" + kind }));
+      base += b[kind];
+    }
+    const show = () => {
+      tip.replaceChildren(el("div", { className: "when" }, bucketLabel(b.start, stats.bucket, true)),
+        ...OUTCOMES.map(([kind, label]) => el("div", { className: "row k-" + kind },
+          el("strong", {}, fmtInt(b[kind])), label)),
+        el("div", { className: "row" }, el("strong", {}, fmtUsd(b.cost_usd)), "cost"));
+      tip.style.left = Math.min(88, Math.max(12, (100 * (x + barW / 2)) / W)) + "%"; // CSSOM
+      tip.hidden = false;
+    };
+    const hide = () => { tip.hidden = true; };
+    group.addEventListener("pointerenter", show);
+    group.addEventListener("focus", show);
+    group.addEventListener("pointerleave", hide);
+    group.addEventListener("blur", hide);
+    chart.append(group);
+  });
+  const ticks = buckets.length > 1 ? [0, Math.floor((buckets.length - 1) / 2), buckets.length - 1]
+    : [0];
+  for (const i of ticks) {
+    chart.append(svg("text", { x: L + (i + 0.5) * slot, y: H - 6,
+      "text-anchor": i === 0 ? "start" : i === buckets.length - 1 ? "end" : "middle" },
+    bucketLabel(buckets[i].start, stats.bucket, stats.range !== "24h")));
+  }
+  return wrap;
+}
+
+// The same numbers as the chart, for readers who can't use the chart.
+function seriesTable(stats) {
+  const rows = stats.series.filter((b) => b.ok + b.blocked + b.errors > 0);
+  return el("details", {}, el("summary", {}, "Show as table"),
+    el("table", {}, el("thead", {}, el("tr", {},
+      ...["Time", "Succeeded", "Blocked", "Failed", "Cost"].map((h, i) =>
+        el("th", { className: i ? "num" : "" }, h)))),
+    el("tbody", {}, ...rows.map((b) => el("tr", {},
+      el("td", {}, bucketLabel(b.start, stats.bucket, true)),
+      el("td", { className: "num" }, fmtInt(b.ok)), el("td", { className: "num" }, fmtInt(b.blocked)),
+      el("td", { className: "num" }, fmtInt(b.errors)),
+      el("td", { className: "num" }, fmtUsd(b.cost_usd)))))));
+}
+
+function breakdownTable(title, rows, nameLabel, onPick, withLatency) {
+  const maxCost = Math.max(0, ...rows.map((r) => r.cost_usd));
+  const head = [nameLabel, "Requests", "Failed", "Blocked", "Tokens", "Cost"]
+    .concat(withLatency ? ["p95 latency"] : []);
+  const body = rows.map((r) => el("tr", {},
+    el("td", {}, onPick ? el("button", { type: "button", className: "link",
+      title: "Show only this key", onclick: () => onPick(r.name) }, r.name) : r.name),
+    el("td", { className: "num" }, fmtInt(r.requests)),
+    el("td", { className: "num" }, r.errors ? fmtInt(r.errors) + " \u00b7 " +
+      fmtPct(r.errors, r.requests) : "0"),
+    el("td", { className: "num" }, fmtInt(r.blocked)),
+    el("td", { className: "num" }, fmtInt(r.tokens)),
+    el("td", { className: "num" }, fmtUsd(r.cost_usd), bar("cost", r.cost_usd, maxCost)),
+    withLatency ? el("td", { className: "num" }, fmtUpTo(r.p95_ms)) : null));
+  return el("div", { className: "card" }, el("div", { className: "card-head" }, el("h3", {}, title)),
+    rows.length ? el("div", { className: "table-card" }, el("table", {}, el("thead", {},
+      el("tr", {}, ...head.map((h, i) => el("th", { className: i ? "num" : "" }, h)))),
+    el("tbody", {}, ...body)))
+      : el("p", { className: "muted" }, "No requests in this range."));
+}
+
+function safetyCard(stats) {
+  const kv = (label, value) => el("div", { className: "kv" }, el("span", {}, label),
+    el("strong", {}, fmtInt(value)));
+  const types = Object.entries(stats.redactions);
+  const rules = Object.entries(stats.injection_rules);
+  return el("div", { className: "card" },
+    el("div", { className: "card-head" }, el("h3", {}, "Safety")),
+    kv("PII and secrets redacted from requests", stats.totals.redactions),
+    kv("Secrets found in model output", stats.totals.output_secrets),
+    kv("Prompt-injection flags", stats.totals.injection_flags),
+    types.length ? el("div", { className: "section-label" }, "Redacted, by type") : null,
+    ...types.map(([type, n]) => kv(type, n)),
+    rules.length ? el("div", { className: "section-label" }, "Injection rules matched") : null,
+    ...rules.map(([rule, n]) => kv(rule, n)));
+}
+
+function dashboard(stats, pickKey) {
+  const t = stats.totals;
+  const unit = stats.bucket === "day" ? "day" : "hour";
+  return [
+    el("div", { className: "tiles" },
+      tile("Requests", fmtInt(t.requests), `${fmtInt(t.ok)} succeeded`),
+      tile("Success rate", fmtPct(t.ok, t.requests),
+        `${fmtInt(t.errors)} failed \u00b7 ${fmtInt(t.blocked)} blocked`),
+      tile("Spend", fmtUsd(t.cost_usd), `${fmtInt(t.tokens)} tokens`),
+      tile("Latency p50", fmtUpTo(t.p50_ms), "p95 " + fmtUpTo(t.p95_ms)),
+      tile("Redactions", fmtInt(t.redactions), `${fmtInt(t.injection_flags)} injection flags`)),
+    el("div", { className: "grid-2" },
+      el("div", { className: "card" },
+        el("div", { className: "card-head" }, el("h3", {}, `Requests per ${unit}`),
+          el("div", { className: "legend" }, ...OUTCOMES.map(([kind, label]) =>
+            el("span", { className: "k-" + kind }, label)))),
+        t.requests ? volumeChart(stats) : el("p", { className: "muted" }, "No requests yet."),
+        t.requests ? seriesTable(stats) : null),
+      safetyCard(stats)),
+    breakdownTable("By model", stats.by_model, "Model", null, true),
+    breakdownTable("By gateway key", stats.by_key, "Key", pickKey, false),
+  ];
+}
+
+async function dashboardView() {
+  let range = sessionStorage.getItem("agentgate.range") || "24h";
+  const key = el("input", { placeholder: "all gateway keys", title: "Gateway key id" });
+  const buttons = RANGES.map(([value, label]) => el("button", { type: "button", value }, label));
+  const body = el("div", { className: "dash" });
+  const note = el("span", { className: "muted" });
+
+  async function load() {
+    for (const b of buttons) b.setAttribute("aria-pressed", String(b.value === range));
+    body.classList.add("loading"); // keep the old frame visible while refetching
+    const q = new URLSearchParams({ range });
+    if (key.value) q.set("key", key.value);
+    try {
+      const stats = await api("/stats?" + q);
+      body.replaceChildren(...dashboard(stats, (name) => { key.value = name; load(); }));
+      note.textContent = "Updated " + new Date().toLocaleTimeString();
+    } finally {
+      body.classList.remove("loading");
+    }
+  }
+  for (const b of buttons) {
+    b.addEventListener("click", () => {
+      range = b.value;
+      sessionStorage.setItem("agentgate.range", range);
+      load().catch(fail);
+    });
+  }
+  const form = el("form", { className: "filters" }, el("div", { className: "segmented",
+    role: "group", ariaLabel: "Time range" }, ...buttons), key,
+  el("button", { type: "submit" }, "Apply"), note);
+  form.addEventListener("submit", (e) => { e.preventDefault(); load().catch(fail); });
+  view.replaceChildren(el("h2", {}, "Dashboard"), form, body);
+  await load();
+}
+
 // --- Router ----------------------------------------------------------------------------
 function fail(err) { showError(err.message); }
 
 function route() {
   showError("");
   const parts = location.hash.replace(/^#\/?/, "").split("/").map(decodeURIComponent);
+  const name = parts[0] === "run" || parts[0] === "diff" || parts[0] === "runs" ? "runs"
+    : "dashboard";
+  for (const link of document.querySelectorAll("nav a")) {
+    link.classList.toggle("active", link.dataset.page === name);
+  }
+  if (!sessionStorage.getItem(KEY)) {
+    view.replaceChildren(el("div", { className: "empty" },
+      el("h2", {}, "Enter the admin key"),
+      el("p", {}, "Paste the admin key in the box at the top right to load traces. " +
+        "The demo key is in config/agentgate.yaml.")));
+    return;
+  }
   const page = parts[0] === "run" ? runView(parts[1], parts[2])
     : parts[0] === "diff" ? diffView(parts[1], parts[2], parts[3], parts[4])
-    : runsView();
+    : parts[0] === "runs" ? runsView()
+    : dashboardView();
   page.catch(fail);
 }
 

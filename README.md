@@ -38,6 +38,8 @@ $body = @{ model = "agentgate/auto"; messages = @(@{ role = "user"; content = "H
 (Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:8000/v1/chat/completions" -Headers $headers -ContentType "application/json" -Body $body).choices[0].message.content
 ```
 Open `/ui/` on the same host and port and paste the admin key `ag-admin-demo-change-me`.
+The dashboard shows requests, success rate, spend, latency and redactions over 24 hours,
+7 days or 30 days; **Runs** lists every agent run with its timeline, replay and diff.
 Both demo keys are public: the gateway logs a SECURITY WARNING until you replace them
 (see [docs/DEPLOYING_AT_A_CUSTOMER.md](docs/DEPLOYING_AT_A_CUSTOMER.md)).
 

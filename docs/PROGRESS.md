@@ -95,6 +95,12 @@
     k6 load test, docs/SCALING.md. CI gains postgres, helm and scale-smoke jobs.
   - Measured on a laptop: 150 req/s p95 37 ms; 600 req/s p95 417 ms with 6 workers;
     0 errors; about 100 req/s per core.
+- UI dashboard (ADR-0019): `/admin/stats` (24h/7d/30d, per-key filter) aggregated in SQL on
+  both backends; dashboard page with KPI tiles, requests-per-hour chart by outcome (tooltip,
+  table view), safety card, per-model and per-key tables. Light and dark themes, responsive.
+  UI restyled throughout. Checked in headless Chrome at desktop and 720 px widths.
+- CI fixes: SQLite connection lock + cooperative retention stop (shutdown segfault on Linux),
+  recorder flush before replay. Kubernetes and Ollama verified (docs/SCALING.md, HANDOFF.md).
 
 ## Next
 - Commit and push; watch the first run of the new CI jobs.
@@ -123,6 +129,8 @@
 - ADR-0017: Response secret scanning; streams redacted in the trace only.
 - ADR-0018: Scale out on Postgres (traces + shared state, bucketed budgets, fail closed);
   SQLite stays the single-node default. Implemented and measured.
+- ADR-0019: Dashboard from SQL aggregates (ISO-prefix buckets, histogram percentiles, no
+  chart library).
 - Phase 2 details:
   - The steps schema changed (`gateway_key_id` column, `redaction_events` table) with no
     migration. Delete any Phase 1 `data/agentgate.db`.

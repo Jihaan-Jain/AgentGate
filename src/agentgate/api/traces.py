@@ -17,6 +17,7 @@ from pydantic import BaseModel
 from agentgate.auth import is_admin
 from agentgate.diff import RunDiff, diff_runs
 from agentgate.state import GatewayState
+from agentgate.stats import Range, Stats, build
 from agentgate.trace.store import RunFilter, SqlTraceStore
 from agentgate.trace.views import RunSummary, StepView, run_summary, step_view
 
@@ -118,3 +119,13 @@ def diff(request: Request, key_id: str, run_id: str, other_key_id: str,
     store = _state(request).store
     left, right = _run(store, key_id, run_id), _run(store, other_key_id, other_run_id)
     return diff_runs((key_id, run_id), left.steps, (other_key_id, other_run_id), right.steps)
+
+
+@router.get("/stats")
+def stats(
+    request: Request,
+    range_: Annotated[Range, Query(alias="range")] = "24h",
+    key: Annotated[str | None, Query(max_length=64)] = None,
+) -> Stats:
+    """Dashboard aggregates for one time range, optionally for one gateway key."""
+    return build(_state(request).store, range_, key)

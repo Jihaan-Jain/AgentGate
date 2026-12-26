@@ -55,6 +55,7 @@ async def get(gw: Gateway, path: str, **params: Any) -> Any:
 ])
 @pytest.mark.parametrize("path", [
     "/admin/runs", "/admin/runs/test-agent/r1", "/admin/runs/test-agent/r1/diff/test-agent/r2",
+    "/admin/stats",
 ])
 async def test_admin_key_required(gateway: Gateway, headers: dict[str, str], path: str) -> None:
     await seed(gateway, [step("r1", 0, T0), step("r2", 0, T0)])

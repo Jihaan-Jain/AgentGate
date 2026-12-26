@@ -238,6 +238,46 @@ class SqlTraceStore(ABC):
             out.setdefault(r["step_id"], []).append(r["rule"])
         return out
 
+    def aggregate(
+        self, since: datetime, key_id: str | None, bucket_chars: int, latency_edges: Sequence[int]
+    ) -> dict[str, list[dict[str, Any]]]:
+        """Grouped counts for the dashboard; all work happens in SQL, on either backend.
+
+        Time buckets are prefixes of the ISO `started_at` (13 chars = hour, 10 = day).
+        Latency is counted into `latency_edges` buckets (upper bounds in ms), so
+        percentiles never need individual rows.
+        """
+        where, args = "s.started_at >= ?", [_iso(since.astimezone(UTC))]
+        if key_id is not None:
+            where += " AND s.gateway_key_id = ?"
+            args.append(key_id)
+        model = "coalesce(s.model_alias, s.model_requested)"
+        cases = " ".join(f"WHEN s.latency_ms <= {int(e)} THEN {i}"
+                         for i, e in enumerate(latency_edges))
+        queries = {  # constant fragments and "?" placeholders only
+            "by_group": (
+                f"SELECT s.gateway_key_id AS key_id, {model} AS model, s.status, "  # noqa: S608
+                "count(*) AS n, sum(s.prompt_tokens + s.completion_tokens) AS tokens, "
+                f"sum(s.cost_usd) AS cost FROM steps s WHERE {where} "
+                f"GROUP BY s.gateway_key_id, {model}, s.status"),
+            "series": (
+                f"SELECT substr(s.started_at, 1, {int(bucket_chars)}) AS bucket, s.status, "  # noqa: S608
+                f"count(*) AS n, sum(s.cost_usd) AS cost FROM steps s WHERE {where} "
+                f"GROUP BY substr(s.started_at, 1, {int(bucket_chars)}), s.status"),
+            "latency": (
+                f"SELECT {model} AS model, CASE {cases} ELSE {len(latency_edges)} END AS slot, "  # noqa: S608
+                f"count(*) AS n FROM steps s WHERE {where} AND s.latency_ms IS NOT NULL "
+                f"GROUP BY {model}, CASE {cases} ELSE {len(latency_edges)} END"),
+            "redactions": (
+                "SELECT e.direction, e.entity_type, sum(e.count) AS n FROM redaction_events e "  # noqa: S608
+                f"JOIN steps s ON s.id = e.step_id WHERE {where} "
+                "GROUP BY e.direction, e.entity_type"),
+            "injections": (
+                "SELECT f.rule, count(*) AS n FROM injection_findings f "  # noqa: S608
+                f"JOIN steps s ON s.id = f.step_id WHERE {where} GROUP BY f.rule"),
+        }
+        return {name: self._read(sql, args) for name, sql in queries.items()}
+
     def next_seq(self, key_id: str, run_id: str) -> int:
         (row,) = self._read(
             "SELECT coalesce(max(seq) + 1, 0) AS n FROM steps "

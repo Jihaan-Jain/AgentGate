@@ -3,19 +3,25 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>AgentGate traces</title>
+  <meta name="color-scheme" content="light dark">
+  <title>AgentGate</title>
   <link rel="stylesheet" href="app.css">
   <script src="app.js" defer></script>
 </head>
 <body>
   <header>
-    <a href="#/" class="brand">AgentGate traces</a>
+    <a href="#/" class="brand"><span class="logo" aria-hidden="true"></span>AgentGate</a>
+    <nav>
+      <a href="#/" data-page="dashboard">Dashboard</a>
+      <a href="#/runs" data-page="runs">Runs</a>
+    </nav>
     <form id="key-form">
-      <input id="admin-key" type="password" placeholder="Admin key" autocomplete="off">
+      <input id="admin-key" type="password" placeholder="Admin key" autocomplete="off"
+             aria-label="Admin key">
       <button type="submit">Use key</button>
     </form>
   </header>
-  <p id="error" class="error" hidden></p>
+  <p id="error" class="error" role="alert" hidden></p>
   <main id="view"></main>
 </body>
 </html>
